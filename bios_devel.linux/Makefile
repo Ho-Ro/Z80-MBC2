@@ -1,115 +1,163 @@
-# Linux Makefile to build the cpm3.sys file for Z80-MBC2
-# Used for BIOS development and test
-
-# Execute CP/M 2.2 commands on Linux with tnylpo
-# https://gitlab.com/gbrein/tnylpo/
-# An utility to run CP/M-80 programs under Unix/Linux
-# CP/M file names must be lower case (path do not care)
-
-TNYLPO =  ../CPM.COM/TNYLPO
-
-GENCPM3 = $(TNYLPO) ../CPM.COM/gencpm3
-LINK =    $(TNYLPO) ../CPM.COM/link
-LOAD =    $(TNYLPO) ../CPM.COM/load
-MAC =     $(TNYLPO) ../CPM.COM/mac
-PIP =     $(TNYLPO) ../CPM.COM/pip
-ZSM4 =    $(TNYLPO) ../CPM.COM/zsm4
+# CP/M MAKEFILE for the Z80-MBC2-NG CP/M 3 BIOS
+#
+# Select the variant on the MAKE command line:
+#
+#   make cpmx512 - 512K system, M: = 288 KB RAM disk
+#   make cpmx128 - 128K system, M: = normal SD virtual disk
+#   make         - Build both system files
+#
+# Command line macro assignments are not reliable with all MAKE.COM
+# versions, therefore both variants have explicit targets and rules.
 
 
-# CP/M programs do not provide a reliable return value
-# that can be used to exit the make process on error.
-# -> output of ZSM4 is grepped for "Errors: 0" as success
-# $(ZSM4) ... | tee /dev/tty | grep -q "Errors: 0"
+#######################
+# Uncomment for Linux #
+#######################
+#
+ZXCPM = zxcpm
+#
+#######################
 
 
-
-.PHONY:		all
-all:		cpmxldr.com testcpm3.com
-
-
-# BIOS test #
-# testcpmx.com boots the contained cpmx.sys from a running CP/M
-# for CP/M 2.2 use the option [o] b/c cpmx.sys is a binary file
-testcpm3.com:	bootsys.com cpm3.sys
-		@echo
-		$(PIP) testcpm3.com=bootsys.com[o],cpm3.sys[o]
-		ls -l bootsys.com *cpm3.*
+ZSM4 = $(ZXCPM) zsm4
+LINK = $(ZXCPM) link
+GENCPM3 = $(ZXCPM) gencpm3
+CPM3INFO = $(ZXCPM) cpm3info
+PIP = $(ZXCPM) pip
+ERA = $(ZXCPM) era
+REN = $(ZXCPM) rename
 
 
-# cpm3.sys #
-# cpm3.sys, put it as cpmx.sys on A: and boot with the modified cpmxldr.com
-cpm3.sys:	bnkbios3.spr bnkbdos3.spr resbdos3.spr gencpm.dat
-		@echo
-		$(GENCPM3) auto display > gencpm.log
+all: cpmx128 cpmx512 cpmxldr.com
 
-bootsys.com:	bootsys.rel
-		@echo
-		$(LINK) bootsys
+cpmx128: cpm3info.com cpmx128.sys cpmx128.com
 
-bootsys.rel:	bootsys.mac
-		@echo -e \\n$(ZSM4) bootsys,bootsys.lis=bootsys.mac /dLINUX
-		@$(ZSM4) bootsys,bootsys.lis=bootsys.mac /dLINUX | tee /dev/tty | grep -q "Errors: 0"
+cpmx512: cpm3info.com cpmx512.sys cpmx512.com
 
 
-# CP/M boot loader #
-# put cpmxldr.com on the root of the SD card
-cpmxldr.com:	cpmxldr.rel ldrbios.rel
-		@echo
-		$(LINK) cpmxldr=cpmxldr,ldrbios
+# 128K variant: drive M: is a normal virtual disk
+cpmx128.sys: bnkbi128.spr bnkbdos3.spr resbdos3.spr gen128.dat
+	$(PIP) bnkbios3.spr=bnkbi128.spr
+	$(PIP) gencpm.dat=gen128.dat[w]
+	$(GENCPM3) auto
+	-@$(CPM3INFO)
+	$(ERA) cpmx128.sys
+	$(REN) cpmx128.sys=cpm3.sys
 
-# check the USER KEY and load cpmx.sys (not pressed) or cpm3.sys (pressed)
-# to have a fallback solution for BIOS tests
-cpmxldr.rel:	cpmxldr.mac
-		@echo -e \\n$(ZSM4) cpmxldr,cpmxldr.lis=cpmxldr
-		@$(ZSM4) cpmxldr,cpmxldr.lis=cpmxldr | tee /dev/tty | grep -q "Errors: 0"
+# 512K variant: RAM disk on drive M:
+cpmx512.sys: bnkbi512.spr bnkbdos3.spr resbdos3.spr gen512.dat
+	$(PIP) bnkbios3.spr=bnkbi512.spr
+	$(PIP) gencpm.dat=gen512.dat[w]
+	$(GENCPM3) auto
+	-@$(CPM3INFO)
+	$(ERA) cpmx512.sys
+	$(REN) cpmx512.sys=cpm3.sys
 
-ldrbios.rel:	ldrbios.mac iosopcod.lib
-		@echo -e \\n$(ZSM4) ldrbios,ldrbios.lis=ldrbios
-		@$(ZSM4) ldrbios,ldrbios.lis=ldrbios | tee /dev/tty | grep -q "Errors: 0"
+# Boot into 128K variant
+cpmx128.com: bootsys.com cpmx128.sys
+	$(PIP) cpmx128.com=bootsys.com[o],cpmx128.sys[o]
 
-
-# BIOS (banked and common part) #
-bnkbios3.spr:	bioskrnl.rel boot.rel chario.rel move.rel scb.rel vdisk.rel
-		@echo
-		$(LINK) bnkbios3[B]=bioskrnl,boot,chario,move,scb,vdisk
-
-# BIOS components, enable debugging with /dDBG=1 on ZSM4 cmd line #
-bioskrnl.rel:	bioskrnl.mac
-		@echo -e \\n$(ZSM4) bioskrnl,bioskrnl.lis=bioskrnl
-		@$(ZSM4) bioskrnl,bioskrnl.lis=bioskrnl | tee /dev/tty | grep -q "Errors: 0"
-
-# enable ZPM3 message with /dZPM3=1
-boot.rel:	boot.mac iosopcod.lib
-		@echo -e \\n$(ZSM4) boot,boot.lis=boot /dZPM3=1
-		@$(ZSM4) boot,boot.lis=boot /dZPM3=1 | tee /dev/tty | grep -q "Errors: 0"
-
-chario.rel:	chario.mac iosopcod.lib
-		@echo -e \\n$(ZSM4) chario,chario.lis=chario
-		@$(ZSM4) chario,chario.lis=chario | tee /dev/tty | grep -q "Errors: 0"
-
-move.rel:	move.mac iosopcod.lib
-		@echo -e \\n$(ZSM4) move,move.lis=move
-		@$(ZSM4) move,move.lis=move | tee /dev/tty | grep -q "Errors: 0"
-
-scb.rel:	scb.mac
-		@echo -e \\n$(ZSM4) scb,scb.lis=scb
-		@$(ZSM4) scb,scb.lis=scb | tee /dev/tty | grep -q "Errors: 0"
-
-vdisk.rel:	vdisk.mac iosopcod.lib
-		@echo -e \\n$(ZSM4) vdisk,vdisk.lis=vdisk
-		@$(ZSM4) vdisk,vdisk.lis=vdisk | tee /dev/tty | grep -q "Errors: 0"
+# Boot into 512K variant
+cpmx512.com: bootsys.com cpmx512.sys
+	$(PIP) cpmx512.com=bootsys.com[o],cpmx512.sys[o]
 
 
-z80type.com:	z80type.ASM
-		$(MAC) z80type
-		$(LOAD) z80type
+bootsys.com: bootsys.mac
+	$(ZSM4) =bootsys
+	$(LINK) bootsys
+	$(ERA) bootsys.rel
+	$(ERA) bootsys.sym
 
 
-.PHONY:	clean
+# CPM3INFO tool displays the file content at 0080H..00FFH of CPM3.sys
+# This text describes address and size of common and banked BIOS/BDOS
+cpm3info.com: cpm3info.mac
+	$(ZSM4) =cpm3info
+	$(LINK) cpm3info
+	$(ERA) cpm3info.rel
+	$(ERA) cpm3info.sym
+
+
+######################
+# Banked BIOS images #
+######################
+#
+bnkbi128.spr: bioskrnl.rel boot.rel chario.rel move.rel scb.rel vdisk128.rel
+	$(LINK) bnkbi128[B]=bioskrnl,boot,chario,move,scb,vdisk128
+
+bnkbi512.spr: bioskrnl.rel boot.rel chario.rel move.rel scb.rel vdisk512.rel ramdisk.rel
+	$(LINK) bnkbi512[B]=bioskrnl,boot,chario,move,scb,vdisk512,ramdisk
+
+
+################
+# BIOS modules #
+################
+#
+bioskrnl.rel: bioskrnl.mac
+	$(ZSM4) =bioskrnl
+
+boot.rel: boot.mac iosopcod.lib
+	$(ZSM4) =boot
+
+chario.rel: chario.mac iosopcod.lib
+	$(ZSM4) =chario
+
+move.rel: move.mac iosopcod.lib
+	$(ZSM4) =move
+
+scb.rel: scb.mac
+	$(ZSM4) =scb
+
+# - VDISKMD=0 uses DPH12 for M:
+vdisk128.rel: vdisk.mac iosopcod.lib
+	$(ZSM4) vdisk128,=vdisk/dVDISKMD=0
+
+# - VDISKMD=1 adds RAMDISK DPH in vdisk
+vdisk512.rel: vdisk.mac iosopcod.lib
+	$(ZSM4) vdisk512,=vdisk/dVDISKMD=1
+
+ramdisk.rel: ramdisk.mac
+	$(ZSM4) =ramdisk
+
+
+#######################
+# The cpmx.sys loader #
+#######################
+#
+cpmxldr.com: cpmxldr.rel ldrbios.rel
+	$(LINK) cpmxldr=cpmxldr,ldrbios
+
+cpmxldr.rel: cpmxldr.mac
+	$(ZSM4) =cpmxldr	
+
+ldrbios.rel: ldrbios.mac iosopcod.lib
+	$(ZSM4) =ldrbios
+
+
+# do not use ERA *.rel b/c CP/M ERA will ask when deleting with wildcard
 clean:
-		rm -f *~ *.lis *.rel *.bin *.sym *.hex *.prn
+	$(ERA) cpmxldr.rel
+	$(ERA) ldrbios.rel
+	$(ERA) bioskrnl.rel
+	$(ERA) boot.rel
+	$(ERA) chario.rel
+	$(ERA) move.rel
+	$(ERA) scb.rel
+	$(ERA) ramdisk.rel
+	$(ERA) vdisk128.rel
+	$(ERA) vdisk512.rel
+	$(ERA) cpmxldr.sym
+	$(ERA) bnkbios3.spr
+	$(ERA) bnkbi128.spr
+	$(ERA) bnkbi512.spr
+	$(ERA) bnkbi128.sym
+	$(ERA) bnkbi512.sym
 
-.PHONY:	distclean
-distclean:	clean
-		rm -f bnkbios3.spr cpm3.sys cpmxldr.com testcpm3.com
-
+distclean: clean
+	$(ERA) cpmx128.sys
+	$(ERA) cpmx512.sys
+	$(ERA) cpmx128.com
+	$(ERA) cpmx512.com
+	$(ERA) bootsys.com
+	$(ERA) cpm3info.com
+	$(ERA) cpmxldr.com

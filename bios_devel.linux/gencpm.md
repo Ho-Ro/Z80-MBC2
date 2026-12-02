@@ -1,16 +1,34 @@
 # GENCPM.DAT
 
 ## System Configuration
-Based on tests, two configurations were created for gencpm3:
+GENCPM3 always reads the fixed file `gencpm.dat`. The build copies the
+configuration selected for the variant into that file before each run:
 
-- [gen128k.dat](gen128k.dat) for the standard Z80-MBC2 version with 128 Kbytes
-- [gen512k.dat](gen512k.dat) for the HW modification with 512 (or 256) Kbytes.
+- [gen128.dat](gen128.dat) — standard 128 KB Z80-MBC2, drive M: is a normal
+  SD virtual disk. Uses the entire 128 K RAM (4 x 32 K, 1 common and 3 banks),
+  [-> log](gen128.log).
+- [gen512.dat](gen512.dat) — 512 KB (or 256 KB) hardware modification, drive
+  M: is the 288 KB RAM disk in Os banks 6..14. Uses 7 x 32 K RAM (1 common and
+  6 banks 0x00..0x05), [-> log](gen512.log); banks 0x06..0x0E stay free.
 
-The *small* variant uses the entire 128 K RAM (4 x 32 K, 1 common and 3 banks), [-> log](gen128k.log).
-The *large* variant uses 7 x 32 K RAM (1 common and 6 banks 0x00..0x05), [-> log](gen512k.log)
-and leaves the remaining 9 banks 0x06..0x0E (288 KB) unused, which can be used e.g. as a RAM disk.
+Both build systems copy the selected banked BIOS to the fixed name
+`bnkbios3.spr` before starting GENCPM3, which always reads that name.
 
-To create `cpm3.sys`, the corresponding variant must be copied or linked as `gencpm.dat`.
+### Selecting the variant
+
+Linux (need CP/M3 emulator zxcpm in the path):
+
+    make ZXCPM=zxcpm cpmx128
+    make ZXCPM=zxcpm cpmx512
+
+CP/M (using MAKE.COM):
+
+    MAKE CPMX512
+    MAKE CPMX128
+
+Both builds write `cpmx512.sys` / `cpmx128.sys` respectively;
+install the matching image as `CPMX.SYS` on drive A:.
+`gencpm.dat` is a generated scratch file, not a configuration source.
 
 ##  Buffer Size Calculation
 

@@ -1,6 +1,7 @@
 *.lis
 *.rel
 *.sym
-bnkbios3.spr
+cpmx.sys
+bnkbi*.spr
 bootsys.bin
 tcx.com

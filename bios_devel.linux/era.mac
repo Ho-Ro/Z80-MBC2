@@ -1,0 +1,53 @@
+; ERA.Z80 - CP/M File Delete Utility (Rejects Wildcards)
+BDOS    EQU     0005H       ; BDOS entry point
+FCB     EQU     005CH       ; Default File Control Block (parsed by CCP)
+PSTRING EQU     09H         ; BDOS Function 9: Print String
+DELFILE EQU     19          ; BDOS Function 19: Delete File
+
+        CSEG                ; Use standard CP/M TPA start address
+
+START:
+        ; 1. Check if a filename was provided on the command line
+        LD      A, (FCB+1)
+        CP      ' '
+        LD      DE, MSG_USAGE
+        JR      Z, EXIT
+
+        ; 2. Scan the 11-byte filename/ext for '?' wildcards
+        LD      HL, FCB+1   ; Start of 8.3 filename in FCB
+        LD      BC, 11      ; 8 chars name + 3 chars extension
+        LD      A, '?'      ; CCP expands '*' into '?' characters
+        CPIR                ; Search for '?'
+        LD      DE, MSG_WILD
+        JR      Z, EXIT     ; Abort if '?' was found
+
+        ; 3. Zero out FCB bytes 12..35 (EX, S1, S2, RC, allocation map, etc.)
+        LD      HL, FCB+12
+        LD      DE, FCB+13
+        LD      BC, 23      ; 24 bytes total (offsets 12 to 35)
+        LD      (HL), 0
+        LDIR
+
+        ; 4. Call BDOS Function 19 to delete the file
+        LD      DE, FCB
+        LD      C, DELFILE
+        CALL    BDOS
+
+        ; 5. Check return code in A (0FFH = File Not Found)
+        INC     A           ; 0FFH + 1 = 00H
+        LD      DE, MSG_ERR
+        JR      Z, EXIT
+
+        ; 6. File successfully deleted, ret w/o message
+        RET
+
+EXIT:
+        LD      C, PSTRING
+        JP      BDOS
+
+; Messages with CR (13), LF (10), and '$' terminator
+MSG_USAGE: DEFB 'Usage: ERA FILENAME.EXT', 13, 10, '$'
+MSG_WILD:  DEFB 'Error: Wildcards not supported.', 13, 10, '$'
+MSG_ERR:   DEFB 'Error: File not found.', 13, 10, '$'
+
+        END     START

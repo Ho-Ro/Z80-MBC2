@@ -3,7 +3,6 @@
 
 Program devmode;
 
-
 {
   Enhance DEVICE.COM, allow higher baud rates than the
   standard CP/M values 50 .. 19200, e.g. 38400 and 115200
@@ -17,6 +16,7 @@ Program devmode;
   20250131:       - source code reformatting w/o functional change
   20250207: v.0.5 - enable/disable auto RTS/CTS handshake (and XON/XOFF, NYI)
   20250212: v.0.6 - allow multiple parameter for phys. devices
+  20260126: v.0.7 - show new dev mode when ready
 }
 
 Type
@@ -26,18 +26,18 @@ Type
   Str7 = String[7];
 
 Const
-  programVersion : String[20] = 'DEVMODE v.0.6';
+  programVersion : String[20] = 'DEVMODE v.0.7';
   HexChar : Array[0..15] of Char = '0123456789ABCDEF';
 
   MaxBaud : Byte = 20;
   BaudRates : Array[0..20] of Str6 = (
-    'NONE',  '50',    '75',    '110',   { std CP/M baud rates}
-    '134',   '150',   '300',   '600',   { std CP/M baud rates}
-    '1200',  '1800',  '2400',  '3600',  { std CP/M baud rates}
-    '4800',  '7200',  '9600',  '19200', { std CP/M baud rates}
-    '14400', '28800', '38400', '57600', { new baud rates }
-    '115200'
-  );
+                'NONE',  '50',    '75',    '110',   { std CP/M baud rates}
+                '134',   '150',   '300',   '600',   { std CP/M baud rates}
+                '1200',  '1800',  '2400',  '3600',  { std CP/M baud rates}
+                '4800',  '7200',  '9600',  '19200', { std CP/M baud rates}
+                '14400', '28800', '38400', '57600', { new baud rates }
+                '115200'
+              );
 
 { BIOS modebaud bit masks }
   mbInput       : Byte = $01;
@@ -51,9 +51,9 @@ Const
 
   MaxLogDev  : Byte = 7;
   LogDevices : Array[0..7] of Str7 = (
-    'CONIN:', 'CONOUT:', 'AUXIN:', 'AUXOUT:', 'LSTOUT:',
-    'CON:', 'AUX:', 'LST:'
-  );
+                'CONIN:', 'CONOUT:', 'AUXIN:', 'AUXOUT:', 'LSTOUT:',
+                'CON:', 'AUX:', 'LST:'
+              );
 
 
 Var
@@ -148,8 +148,7 @@ Var
   name : Array[0..6] of Char;
   iii : Integer;
 begin
-
-{ calls BIOS via BDOS function 50
+  { calls BIOS via BDOS function 50
     DEVTBL: Get CHARACTER DEVICE TABLE
     (See cap. 3.2 CP/M 3 System Guide)
   }
@@ -293,19 +292,19 @@ begin
 
   { If mb$serial AND mb$soft$baud AND valid index AND index is different }
   if ( dvOpt and (mbSerial or mbSoftBaud) = (mbSerial or mbSoftbaud) )
-     and (nwBdIdx <> $FF)
-     and (nwBdIdx <> bdIdx) then
+  and (nwBdIdx <> $FF)
+  and (nwBdIdx <> bdIdx) then
     begin { change baud rate }
+      devBauds[ dev ] := nwBdIdx;
       Mem[ bdPos ] := nwBdIdx; { set new baudrate value in chrTbl }
       { call BIOS DEVINI to update the baud rate for dev }
       iii := UBIOS( 21, 0, dev, 0, 0 ); { FNUM, A, BC, DE, HL }
+      {
       Writeln( PhysDevices[ dev ], ' : ',
               BaudRates[ bdIdx ], ' Bd -> ',
               BaudRates[ nwBdIdx ], ' Bd' )
+      }
     end
-  else { no change, just show the current value }
-    if dvOpt and mbSerial = mbSerial then
-      WriteLn( PhysDevices[ dev ], ' : ', BaudRates[ bdIdx ], ' Bd' )
 end;
 
 
@@ -313,6 +312,9 @@ Function setHandshake( devNum, argNum : Integer ) : Boolean;
 Var
   devOpt  : Byte;
   optPos : Integer;
+
+Label hsOK;
+
 begin
   optPos := chrTbl + 8 * devNum + 6;
   devOpt := Mem[ optPos ];
@@ -322,36 +324,38 @@ begin
     begin
       if ParamStr( argNum ) = 'RTSCTS' then
         begin
-          Mem[ optPos ] := devOpt and $3F or mbAutoRtsCts;
+          devChars[ devNum ] := devOpt and $3F or mbAutoRtsCts;
+          Mem[ optPos ] := devChars[ devNum ];
           { call BIOS DEVINI to enable HW handshaking for dev }
           iii := UBIOS( 21, 0, devNum, 0, 0 ); { FNUM, A, BC, DE, HL }
-          setHandshake := True;  { return ok }
-          Exit
+          goto hsOK  { return ok }
         end;
       if ParamStr( argNum ) = 'XONXOFF' then
         begin
-          Mem[ optPos ] := devOpt and $3F or mbAutoXonXoff;
+          devChars[ devNum ] := devOpt and $3F or mbAutoXonXoff;
+          Mem[ optPos ] := devChars[ devNum ];
           { call BIOS DEVINI to enable SW handshaking for dev }
           iii := UBIOS( 21, 0, devNum, 0, 0 ); { FNUM, A, BC, DE, HL }
-          setHandshake := True;  { return ok }
-          Exit
+          goto hsOK  { return ok }
         end;
       if ParamStr( argNum ) = 'NONE' then
         begin
-          Mem[ optPos ] := devOpt and $3F;
+          devChars[ devNum ] := devOpt and $3F;
+          Mem[ optPos ] := devChars[ devNum ];
           { call BIOS DEVINI to disable all handshaking for dev }
           iii := UBIOS( 21, 0, devNum, 0, 0 ); { FNUM, A, BC, DE, HL }
-          setHandshake := True;  { return ok }
-          Exit
+          goto hsOK  { return ok }
         end;
     end
   else
     begin
       WriteLn( PhysDevices[ devNum ], ' does not support handshake' );
-      setHandshake := True;  { but return True b/c cmd syntax was ok }
-      Exit
+      goto hsOK  { but return True b/c cmd syntax was ok }
     end;
   setHandshake := False;  { return error }
+  exit;
+  hsOK:
+  setHandshake := True
 end;
 
 
@@ -391,7 +395,7 @@ begin
 end;
 
 
-label nextArg;
+Label nextArg;
 
 begin
   WriteLn( programVersion );
@@ -426,9 +430,7 @@ begin
         end;
 
     { we have a known physical device }
-      if ParamCount < 2 then  { no more cmd line arguments }
-        showDevice( devNum )  { show device parameter }
-      else
+      if ParamCount >= 2 then  { we have more cmd line arguments }
         for aaa := 2 to ParamCount do
           begin
           { new baud rate given? }
@@ -442,11 +444,12 @@ begin
             if setHandshake( devNum, aaa ) then  { if ok }
               goto nextArg;
           { neither baudrate nor handshake request }
-            WriteLn( 'Unknown argument ', ParamStr( aaa ) );
-            showHelp;
-            Halt;
+              WriteLn( 'Unknown argument ', ParamStr( aaa ) );
+              showHelp;
+              Halt;
             nextArg:
-          end { for aaa }
+          end; { for aaa }
+        showDevice( devNum ); { show new phys device setting }
     end { ParamCount > 0 }
   else { no valid parameter -> show complete phys./log. dev. status }
     begin

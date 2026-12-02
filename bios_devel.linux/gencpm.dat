@@ -12,7 +12,7 @@ LERROR   = Y
 CRDATAF  = N
 
 NUMSEGS  = 05
-MEMSEG00 = 00,2D,00
+MEMSEG00 = 00,2B,00
 MEMSEG01 = 00,80,02
 
 MEMSEG02 = 00,80,03
@@ -98,7 +98,7 @@ ODIRDRVO = B
 ODIRDRVP = B
 
 NDTARECA = #80
-NDTARECB = #112
+NDTARECB = #84
 NDTARECC = #0
 NDTARECD = #0
 NDTARECE = #0
@@ -165,3 +165,4 @@ OVLYDTAN = Y
 OVLYDTAO = Y
 OVLYDTAP = Y
 
+

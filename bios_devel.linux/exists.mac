@@ -1,0 +1,305 @@
+; EXISTS.MAC - Check file existence and set CP/M 3 Program Return Code (BDOS 108)
+;
+; Usage:
+;   EXISTS [d:]filename.ext
+;   EXISTS /NOT [d:]filename.ext
+;   EXISTS [d:]filename.ext /NOT
+;
+; Return codes (BDOS 108 / P_CODE):
+;   0000h = Success (subsequent ':' command in SUBMIT WILL run)
+;   FF00h = Failure (subsequent ':' command in SUBMIT is SKIPPED)
+;
+; Assemble & link with ZSM4 / LINK:
+;   ZSM4 =EXISTS
+;   LINK EXISTS
+
+        .Z80
+        ;ORG     0100h
+
+BDOS    EQU     0005h
+FCB1    EQU     005Ch           ; First parsed token by CCP
+FCB2    EQU     006Ch           ; Second parsed token by CCP
+CMDTAIL EQU     0080h           ; Command tail length + text
+
+C_WRSTR EQU     9               ; BDOS Print $-terminated string
+F_OPEN  EQU     15              ; BDOS Open File
+F_CLOSE EQU     16              ; BDOS Close File
+F_SFIRST EQU    17              ; BDOS Search for First (supports wildcards)
+P_CODE  EQU     108             ; BDOS Get/Set Program Return Code (CP/M 3)
+
+RET_OK  EQU     0000h           ; 0000h..FEFFh = Success
+RET_ERR EQU     0FF00h          ; FF00h..FF7Fh = Unsuccessful / Error
+
+START:
+        LD      SP, STACK
+        XOR     A
+        LD      (INVERT), A     ; Default: do not invert result
+
+        ; Scan command tail at 0080h for "/NOT"
+        LD      HL, CMDTAIL
+        LD      B, (HL)         ; Length of command tail
+        INC     HL
+        LD      A, B
+        OR      A
+        JP      Z, USAGE_ERR    ; Empty command line
+
+SCAN_OPT:
+        LD      A, (HL)
+        CP      '/'
+        JR      NZ, NEXT_CH
+        ; Check if "/NOT" follows (require at least 4 chars left)
+        LD      A, B
+        CP      4
+        JR      C, NEXT_CH
+        INC     HL
+        LD      A, (HL)
+        CP      'N'
+        JR      NZ, BACK1
+        INC     HL
+        LD      A, (HL)
+        CP      'O'
+        JR      NZ, BACK2
+        INC     HL
+        LD      A, (HL)
+        CP      'T'
+        JR      NZ, BACK3
+        ; Found "/NOT" -> set INVERT flag = 1
+        LD      A, 1
+        LD      (INVERT), A
+        JR      PICK_FCB
+
+BACK3:  DEC     HL
+BACK2:  DEC     HL
+BACK1:  DEC     HL
+NEXT_CH:
+        INC     HL
+        DJNZ    SCAN_OPT
+
+PICK_FCB:
+        ; CCP parses tokens into FCB1 (005Ch) and FCB2 (006Ch).
+        ; Note: CP/M CCP treats '/' as a delimiter, so "/NOT" leaves
+        ; blank filename in that FCB slot and puts "NOT" in the next slot!
+        ; Let's locate the real filename FCB cleanly by skipping "/NOT" in tail.
+        CALL    PARSE_FILE
+        JP      C, USAGE_ERR
+
+        ; Search for the file using BDOS 17 (Search First)
+        ; Using Search First works for normal, R/O, SYS files, and wildcards (*.*)
+        ; without modifying directory timestamps or requiring open handles.
+        LD      DE, TARGET_FCB
+        LD      C, F_SFIRST
+        CALL    BDOS
+        INC     A               ; 0FFh = not found -> becomes 0 (Z flag)
+        LD      A, 0            ; Assume found = 0 (false)
+        JR      Z, APPLY_NOT
+        LD      A, 1            ; File exists -> found = 1 (true)
+
+APPLY_NOT:
+        LD      HL, INVERT
+        XOR     (HL)            ; Flip result if INVERT == 1
+        JR      Z, EXIT_FAIL    ; Result == 0 -> return failure (FF00h)
+
+EXIT_OK:
+        LD      DE, RET_OK
+        LD      C, P_CODE
+        CALL    BDOS
+        JP      0000h
+
+EXIT_FAIL:
+        LD      DE, RET_ERR
+        LD      C, P_CODE
+        CALL    BDOS
+        JP      0000h
+
+USAGE_ERR:
+        LD      DE, MSG_USAGE
+        LD      C, C_WRSTR
+        CALL    BDOS
+        JR      EXIT_FAIL
+
+; ---------------------------------------------------------------------------
+; PARSE_FILE: Scans command tail (0080h), skips whitespace and "/NOT",
+; and parses [d:]filename.ext into TARGET_FCB.
+; Returns Carry = 1 if no filename was found.
+; ---------------------------------------------------------------------------
+PARSE_FILE:
+        ; Initialize TARGET_FCB to drive 0 and spaces
+        LD      HL, TARGET_FCB
+        LD      (HL), 0
+        INC     HL
+        LD      B, 11
+        LD      A, ' '
+INIT_LOOP:
+        LD      (HL), A
+        INC     HL
+        DJNZ    INIT_LOOP
+        LD      B, 24
+        XOR     A
+ZERO_LOOP:
+        LD      (HL), A
+        INC     HL
+        DJNZ    ZERO_LOOP
+
+        LD      HL, CMDTAIL
+        LD      B, (HL)
+        INC     HL
+        LD      A, B
+        OR      A
+        SCF
+        RET     Z
+
+SKIP_WS:
+        LD      A, B
+        OR      A
+        SCF
+        RET     Z
+        LD      A, (HL)
+        CP      ' '
+        JR      Z, WS_NEXT
+        CP      09h             ; Tab
+        JR      Z, WS_NEXT
+        CP      '/'             ; Skip option token like /NOT
+        JR      Z, SKIP_OPT
+        JR      GOT_TOKEN
+
+WS_NEXT:
+        INC     HL
+        DEC     B
+        JR      SKIP_WS
+
+SKIP_OPT:
+        ; Advance until whitespace or end of tail
+        INC     HL
+        DEC     B
+        LD      A, B
+        OR      A
+        SCF
+        RET     Z
+        LD      A, (HL)
+        CP      ' '
+        JR      Z, SKIP_WS
+        CP      09h
+        JR      Z, SKIP_WS
+        JR      SKIP_OPT
+
+GOT_TOKEN:
+        ; Check for drive prefix "X:"
+        LD      A, B
+        CP      2
+        JR      C, PARSE_NAME
+        INC     HL
+        LD      A, (HL)
+        DEC     HL
+        CP      ':'
+        JR      NZ, PARSE_NAME
+
+        LD      A, (HL)
+        SUB     'A' - 1         ; 'A' -> 1, 'B' -> 2, ...
+        LD      (TARGET_FCB), A
+        INC     HL
+        INC     HL
+        DEC     B
+        DEC     B
+
+PARSE_NAME:
+        ; Parse up to 8 chars of filename
+        LD      DE, TARGET_FCB + 1
+        LD      C, 8
+NAME_LOOP:
+        LD      A, B
+        OR      A
+        JR      Z, PARSE_DONE
+        LD      A, (HL)
+        CP      ' '
+        JR      Z, PARSE_DONE
+        CP      '/'
+        JR      Z, PARSE_DONE
+        CP      '.'
+        JR      Z, DO_EXT
+        CP      '*'
+        JR      Z, WILD_NAME
+        LD      A, C
+        OR      A
+        JR      Z, NAME_SKIP    ; Ignore chars beyond 8
+        LD      A, (HL)
+        LD      (DE), A
+        INC     DE
+        DEC     C
+NAME_SKIP:
+        INC     HL
+        DEC     B
+        JR      NAME_LOOP
+
+WILD_NAME:
+        ; Fill remaining filename chars with '?'
+        LD      A, C
+        OR      A
+        JR      Z, NAME_SKIP
+        LD      A, '?'
+        LD      (DE), A
+        INC     DE
+        DEC     C
+        JR      WILD_NAME
+
+DO_EXT:
+        INC     HL              ; Skip '.'
+        DEC     B
+        LD      DE, TARGET_FCB + 9
+        LD      C, 3
+EXT_LOOP:
+        LD      A, B
+        OR      A
+        JR      Z, PARSE_DONE
+        LD      A, (HL)
+        CP      ' '
+        JR      Z, PARSE_DONE
+        CP      '/'
+        JR      Z, PARSE_DONE
+        CP      '*'
+        JR      Z, WILD_EXT
+        LD      A, C
+        OR      A
+        JR      Z, EXT_SKIP
+        LD      A, (HL)
+        LD      (DE), A
+        INC     DE
+        DEC     C
+EXT_SKIP:
+        INC     HL
+        DEC     B
+        JR      EXT_LOOP
+
+WILD_EXT:
+        LD      A, C
+        OR      A
+        JR      Z, EXT_SKIP
+        LD      A, '?'
+        LD      (DE), A
+        INC     DE
+        DEC     C
+        JR      WILD_EXT
+
+PARSE_DONE:
+        ; Ensure at least 1 character was parsed into filename
+        LD      A, (TARGET_FCB + 1)
+        CP      ' '
+        SCF
+        RET     Z
+        OR      A               ; Clear Carry = success
+        RET
+
+; --- Data ---
+
+INVERT:
+        DEFB    0
+
+MSG_USAGE:
+        DEFB    'Usage: EXISTS [/NOT] [d:]filename.ext', 0Dh, 0Ah, '$'
+
+TARGET_FCB:
+        DEFS    36
+
+        DEFS    64
+STACK:
+
+        END     START

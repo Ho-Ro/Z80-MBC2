@@ -18,6 +18,10 @@
 ;
 ; Required IOS S220718-R190918 (or newer revisions until otherwise stated)
 ;
+; CHANGELOG:
+; S290918           First release
+; 2.0.261128        Re-use public xmov$buf for ramdisk
+;
 ;
 ;******************************************************************************
 	
@@ -26,7 +30,7 @@ lf	equ	0ah
 
 	dseg
 ?move$ver:
-	defb	'MOVE S290918',cr,lf,0
+	defb	'MOVE     1.0.261128',cr,lf,0
 
 	public	?move$ver
 
@@ -107,6 +111,8 @@ sdmount$opc equ	087h		; SDMOUNT opcode
 	ld	sp,(dbgstk)
     endif
 	ret
+
+	public xmov$buf		; Re-use the buffer for RAMDISK
 
 xmov$flag: defb	0		; Non-zero for extended move
 xmov$src: defb	0		; Source bank

@@ -88,6 +88,6 @@ Begin
     rows := Bdos( 49, Addr(pb) ) + 1;
     Writeln( 'Screen size (BDOS): ', cols, 'x', rows );
   End
-  Else Writeln( 'Wrong CP/M version (', ver, ')' )
+  Else Writeln( 'Wrong CP/M version (', btox(ver), ')' )
 End.
 

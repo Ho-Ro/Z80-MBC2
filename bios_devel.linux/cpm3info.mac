@@ -1,0 +1,107 @@
+; CPM3INFO.MAC - Read bytes 0x80..0xFF into a dedicated buffer and print via BDOS 09h
+; Falls back to CPM3.SYS if no filename is provided on the command line.
+;
+; Assemble & link with Microsoft M80 / L80:
+;   M80 =CPM3INFO
+;   L80 CPM3INFO,CPM3INFO/N/E
+
+        .Z80
+        ORG     0100h
+
+BDOS    EQU     0005h
+FCB     EQU     005Ch           ; Default FCB populated by CCP
+FCB_CR  EQU     FCB + 32        ; Current Record field (007Ch)
+
+F_OPEN  EQU     15              ; BDOS Open File
+F_CLOSE EQU     16              ; BDOS Close File
+F_READ  EQU     20              ; BDOS Read Sequential
+F_DMA   EQU     26              ; BDOS Set DMA Address
+C_WRSTR EQU     9               ; BDOS Print $-terminated string
+
+START:
+        LD      SP, STACK
+
+        ; Check if a filename was given on the command line
+        LD      A, (FCB + 1)
+        CP      ' '
+        JP      NZ, OPEN_FILE
+
+        ; No filename provided: copy default FCB ("CPM3    SYS") into 005Ch
+        LD      HL, DEF_FCB
+        LD      DE, FCB
+        LD      BC, 36
+        LDIR
+
+OPEN_FILE:
+        ; Open the file using FCB at 005Ch
+        LD      DE, FCB
+        LD      C, F_OPEN
+        CALL    BDOS
+        INC     A
+        JP      Z, OPEN_ERR
+
+        ; Point DMA buffer to our dedicated 128-byte buffer
+        LD      DE, BUFFER
+        LD      C, F_DMA
+        CALL    BDOS
+
+        ; Select record #1 (file offset 0x80..0xFF)
+        LD      A, 1
+        LD      (FCB_CR), A
+
+        ; Read 128 bytes into BUFFER
+        LD      DE, FCB
+        LD      C, F_READ
+        CALL    BDOS
+        OR      A
+        JP      NZ, READ_ERR
+
+        ; Print the $-terminated string from BUFFER
+        LD      DE, BUFFER
+        LD      C, C_WRSTR
+        CALL    BDOS
+
+        ; Close the file and exit
+        LD      DE, FCB
+        LD      C, F_CLOSE
+        CALL    BDOS
+        JP      0000h
+
+; --- Error Handlers ---
+
+OPEN_ERR:
+        LD      DE, MSG_OPEN
+        JP      PRINT_EXIT
+
+READ_ERR:
+        LD      DE, FCB
+        LD      C, F_CLOSE
+        CALL    BDOS
+        LD      DE, MSG_READ
+
+PRINT_EXIT:
+        LD      C, C_WRSTR
+        CALL    BDOS
+        JP      0000h
+
+; --- Data & Buffers ---
+
+DEF_FCB:
+        DEFB    0               ; 0 = default (current) drive
+        DEFB    'CPM3    '      ; 8-char filename padded with spaces
+        DEFB    'SYS'           ; 3-char extension
+        DEFS    24              ; Zero-filled EX, S1, S2, RC, D0..D15, CR, R0..R2
+
+MSG_OPEN:
+        DEFB    'Error: Cannot open file.', 0Dh, 0Ah, '$'
+MSG_READ:
+        DEFB    'Error: Cannot read offset 80h..FFh.', 0Dh, 0Ah, '$'
+
+BUFFER:
+        DEFS    128             ; Dedicated 128-byte buffer for offset 0x80..0xFF
+        DEFB    '$'             ; Safety '$' guard right after the 128-byte buffer
+
+        DEFS    64              ; Local stack
+STACK:
+
+        END     START

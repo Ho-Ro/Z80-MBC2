@@ -1,4 +1,4 @@
-	title   'BOOT LOADER MODULE FOR CP/M 3.0 - Z80-MBC2 (A040618)'
+	title   'BOOT LOADER MODULE FOR CP/M 3.0 - Z80-MBC2-NG'
 	.z80
 ;
 ;	Converted to Z80 mnemonics via XIZ by Tony Nicholson
@@ -12,7 +12,7 @@
 ;
 ;******************************************************************************
 ;
-; BOOT.ASM - S220918-R180319
+; BOOT.ASM - S220918
 ; CP/M 3.0 BOOT LOADER BIOS MODULE FOR THE Z80-MBC2 (HW ref. A040618)
 ;
 ; Required IOS S220718-R190918 (or newer revisions until otherwise stated)
@@ -33,7 +33,7 @@ lf	equ	0ah
 
 	dseg
 ?boot$ver:
-	defb	'BOOT S220918-R031125',cr,lf,0
+	defb	'BOOT     S220918-R031125',cr,lf,0
 
 
 ; DEFINE LOGICAL VALUES:
@@ -42,6 +42,9 @@ false	equ	not true
 				; DETERMINE IF FOR BANK SELECT OR NOT:
 banked	equ	true		; <------ BANKED/NON-BANKED SWITCH
 
+    ifndef ZPM3
+ZPM3	equ	false
+    endif
 
     ifndef DBG
 DBG	equ     false

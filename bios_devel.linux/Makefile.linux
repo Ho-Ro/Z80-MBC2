@@ -1,0 +1,172 @@
+# Linux Makefile to build the cpm3.sys file for Z80-MBC2
+# Used for BIOS development and test
+#
+# Execute CP/M 2.2 commands on Linux with tnylpo
+# https://gitlab.com/gbrein/tnylpo/
+# An utility to run CP/M-80 programs under Unix/Linux
+# CP/M file names must be lower case (path do not care)
+
+TNYLPO =  ../CPM.COM/TNYLPO
+
+GENCPM3 = $(TNYLPO) ../CPM.COM/gencpm3
+LINK =    $(TNYLPO) ../CPM.COM/link.com
+LOAD =    $(TNYLPO) ../CPM.COM/load
+MAC =     $(TNYLPO) ../CPM.COM/mac
+PIP =     $(TNYLPO) ../CPM.COM/pip
+ZSM4 =    $(TNYLPO) ../CPM.COM/zsm4
+
+
+# CP/M programs do not provide a reliable return value
+# that can be used to exit the make process on error.
+# -> output of ZSM4 is grepped for "Errors: 0" as success
+# $(ZSM4) ... 2>&1 | grep -q "Errors: 0"
+
+
+# ---------------------------------------------------------------------------
+# Variant selection (all file names obey the CP/M 8.3 rule):
+#
+#   make              128K system, M: = normal SD virtual disk
+#   make VARIANT=512  512K system, M: = 288 KB RAM disk (default)
+#
+# The two variants use different object and image names, so switching
+# between them never reuses an object assembled with the wrong define.
+# ---------------------------------------------------------------------------
+
+VARIANT ?= 128
+
+ifneq ($(VARIANT),512)
+VARIANT := 128
+endif
+
+GENCPM_SRC := gen$(VARIANT).dat
+BIOS_SPR := bnkbi$(VARIANT).spr
+SYS_IMG  := cpmx$(VARIANT).sys
+TEST_IMG := test$(VARIANT).com
+
+
+.PHONY:		all setimage
+all:		cpmxldr.com cpm3info.com $(TEST_IMG) setimage
+
+# cpmx.sys is the generic image copied to the SD card. Copy it on every
+# invocation so it always matches the selected variant, even when the
+# variant image itself is already up to date.
+setimage:	$(SYS_IMG)
+		@cp $(SYS_IMG) cpmx.sys
+
+
+# BIOS test #
+# testcpmx.com boots the contained cpmx.sys from a running CP/M
+# for CP/M 2.2 use the option [o] b/c cpmx.sys is a binary file
+$(TEST_IMG):	bootsys.com $(SYS_IMG)
+		@echo
+		$(PIP) $(TEST_IMG)=bootsys.com[o],$(SYS_IMG)[o]
+		ls -l bootsys.com $(SYS_IMG)
+
+
+# cpm3.sys #
+# cpmx$(VARIANT).sys is the selected system image, cpmx.sys is its copy
+# for installation on the SD card; boot with patched cpmxldr.com
+$(SYS_IMG):	$(BIOS_SPR) bnkbdos3.spr resbdos3.spr $(GENCPM_SRC) cpm3info.com
+		@echo
+		@cp $(BIOS_SPR) bnkbios3.spr
+		@cp $(GENCPM_SRC) gencpm.dat
+		$(GENCPM3) auto display > gencpm.log
+		@tail -12 gencpm.log | head -2
+		@$(TNYLPO) cpm3info
+		@cp cpm3.sys $(SYS_IMG)
+
+bootsys.com:	bootsys.rel
+		@echo
+		$(LINK) bootsys
+
+bootsys.rel:	bootsys.mac
+		@echo -e \\n$(ZSM4) bootsys,bootsys.lis=bootsys.mac /dLINUX
+		@$(ZSM4) bootsys,bootsys.lis=bootsys.mac /dLINUX 2>&1 | grep -q "Errors: 0"
+
+
+# CP/M boot loader #
+# put cpmxldr.com on the root of the SD card
+cpmxldr.com:	cpmxldr.rel ldrbios.rel
+		@echo
+		$(LINK) cpmxldr=cpmxldr,ldrbios
+
+# check the USER KEY and load cpmx.sys (not pressed) or cpm3.sys (pressed)
+# to have a fallback solution for BIOS tests
+cpmxldr.rel:	cpmxldr.mac
+		@echo -e \\n$(ZSM4) cpmxldr,cpmxldr.lis=cpmxldr
+		@$(ZSM4) cpmxldr,cpmxldr.lis=cpmxldr 2>&1 | grep -q "Errors: 0"
+
+ldrbios.rel:	ldrbios.mac iosopcod.lib
+		@echo -e \\n$(ZSM4) ldrbios,ldrbios.lis=ldrbios
+		@$(ZSM4) ldrbios,ldrbios.lis=ldrbios 2>&1 | grep -q "Errors: 0"
+
+
+# BIOS (banked and common part) #
+bnkbi512.spr:	bioskrnl.rel boot512.rel chario.rel move.rel scb.rel vdisk512.rel ramdisk.rel
+		@echo
+		$(LINK) bnkbi512[B]=bioskrnl,boot512,chario,move,scb,vdisk512,ramdisk
+
+bnkbi128.spr:	bioskrnl.rel boot128.rel chario.rel move.rel scb.rel vdisk128.rel
+		@echo
+		$(LINK) bnkbi128[B]=bioskrnl,boot128,chario,move,scb,vdisk128
+
+# BIOS components, enable debugging with /dDBG=1 on ZSM4 cmd line #
+bioskrnl.rel:	bioskrnl.mac
+		@echo -e \\n$(ZSM4) bioskrnl,bioskrnl.lis=bioskrnl
+		@$(ZSM4) bioskrnl,bioskrnl.lis=bioskrnl 2>&1 | grep -q "Errors: 0"
+
+# boot.rel and vdisk.rel are the only modules affected by RAMDISK.
+# They get variant-specific names so a switch never reuses a stale object.
+# enable ZPM3 message with /dZPM3=1
+boot512.rel:	boot.mac iosopcod.lib
+		@echo -e \\n$(ZSM4) boot512,boot512.lis=boot /dZPM3=1 /dBMODE=1
+		@$(ZSM4) boot512,boot512.lis=boot /dZPM3=1 /dBMODE=1 2>&1 | grep -q "Errors: 0"
+
+boot128.rel:	boot.mac iosopcod.lib
+		@echo -e \\n$(ZSM4) boot128,boot128.lis=boot /dZPM3=1 /dBMODE=0
+		@$(ZSM4) boot128,boot128.lis=boot /dZPM3=1 /dBMODE=0 2>&1 | grep -q "Errors: 0"
+
+chario.rel:	chario.mac iosopcod.lib
+		@echo -e \\n$(ZSM4) chario,chario.lis=chario
+		@$(ZSM4) chario,chario.lis=chario 2>&1 | grep -q "Errors: 0"
+
+move.rel:	move.mac iosopcod.lib
+		@echo -e \\n$(ZSM4) move,move.lis=move
+		@$(ZSM4) move,move.lis=move 2>&1 | grep -q "Errors: 0"
+
+scb.rel:	scb.mac
+		@echo -e \\n$(ZSM4) scb,scb.lis=scb
+		@$(ZSM4) scb,scb.lis=scb 2>&1 | grep -q "Errors: 0"
+
+vdisk512.rel:	vdisk.mac iosopcod.lib
+		@echo -e \\n$(ZSM4) vdisk512,vdisk512.lis=vdisk /dVMODE=1
+		@$(ZSM4) vdisk512,vdisk512.lis=vdisk /dVMODE=1 2>&1 | grep -q "Errors: 0"
+
+vdisk128.rel:	vdisk.mac iosopcod.lib
+		@echo -e \\n$(ZSM4) vdisk128,vdisk128.lis=vdisk /dVMODE=0
+		@$(ZSM4) vdisk128,vdisk128.lis=vdisk /dVMODE=0 2>&1 | grep -q "Errors: 0"
+
+# only linked into the 512K BIOS
+ramdisk.rel:	ramdisk.mac
+		@echo -e \\n$(ZSM4) ramdisk,ramdisk.lis=ramdisk
+		@$(ZSM4) ramdisk,ramdisk.lis=ramdisk 2>&1 | grep -q "Errors: 0"
+
+
+cpm3info.com: cpm3info.mac
+		$(ZSM4) =cpm3info
+		$(LINK) cpm3info
+
+z80type.com:	z80type.ASM
+		$(MAC) z80type
+		$(LOAD) z80type
+
+
+.PHONY:	clean
+clean:
+		rm -f *~ *.lis *.rel *.bin *.sym *.hex *.prn
+
+.PHONY:	distclean
+distclean:	clean
+		rm -f bnkbios3.spr bnkbi512.spr bnkbi128.spr \
+			cpm3.sys cpmx.sys cpmx512.sys cpmx128.sys \
+			cpm3info.com cpmxldr.com test512.com test128.com
