@@ -19,6 +19,7 @@
 ; CHANGELOG:
 ; S200918           First release
 ; 2.0.261128        Select drive M: SD (128 KB) or RAMDISK (512KB)
+; 2.0.261203        Refactor: DRY
 ;
 ;
 ;
@@ -26,12 +27,6 @@
 
 cr	equ	0dh
 lf	equ	0ah
-
-	dseg
-?vdisk$ver:
-	defb	'VDISK    2.0.261128',cr,lf,0
-
-	public	?vdisk$ver
 
 				;  DEFINE LOGICAL VALUES:
 true	equ	-1
@@ -48,7 +43,6 @@ DBG	equ	false
     ifndef VDISKMD
 VDISKMD	equ	0		; 1 = 512K + RAM disk, 0 = 128K normal M:
     endif
-
 
 				;  DETERMINE IF BANKED SELECT OR NOT
 banked	equ	true		; <------ BANKED/NON-BANKED SWITCH
@@ -102,11 +96,47 @@ sdmount$opc equ	087h		; SDMOUNT opcode
 				; INCLUDE CP/M 3.0 DISK DEFINITION MACROS:
 	include  cpm3m80.lib
 
+; -----------------------------------------------------------------------------
+;
+; Disk Parameter Block  table (DPB)
+;
+; DBP macro parameters:
+; Bytes per sector, num sec, num trk, block size, dir entries, reserved trk, HD
+;
+; -----------------------------------------------------------------------------
+
+				; --------------------------
+	cseg			; MAKE SURE DPB'S ARE IN COMMON MEMORY
+				; --------------------------
+
+idehd$dpb0:
+	dpb 512,32,512,4096,512,1,8000h
+
+; -----------------------------------------------------------------------------
+;
+;                     >>>>>>> READ CAREFULLY <<<<<<<<
+;
+; NOTE: the disk capacity *MUST* be *LESS* than 8MBytes with DPB macro!!!
+; (See CP/M 3 System Guide par. 3.3.5)
+; But Z80-MBC2 virtual disks are exactly 8Mbytes (512 * 512 * 32),
+; so I've used a little trick to keep things simple and avoid to do the table
+; by hand... I've used for all disk an 1 reserved track, so the available
+; disk capacity is less that 8MB (and the DPB macro works...)
+; Yeahhh... I'm lazy... :-)
+; -----------------------------------------------------------------------------
+
 	 if	banked
 				; --------------------------
 	dseg			; PUT IN OP SYS BANK IF BANKING
 				; --------------------------
+	 else
+				; --------------------------
+	cseg			; NON-BANKED SYSTEMS HAVE NO CHOICE BUT TO PUT IN THE CO
+				; --------------------------
 	 endif
+
+?vdisk$ver::
+	defb	'VDISK    2.0.261203',cr,lf,0
 
 ; -----------------------------------------------------------------------------
 ;
@@ -330,16 +360,6 @@ dph15:	dph     0,idehd$dpb0,0
 ;
 ; -----------------------------------------------------------------------------
 
-	 if	banked
-				; --------------------------
-	dseg			; BANKED SYSTEMS CAN HAVE DRIVE TABLE IN THE OP SYS BANK
-				; --------------------------
-	 else
-				; --------------------------
-	cseg			; NON-BANKED SYSTEMS HAVE NO CHOICE BUT TO PUT IN THE CO
-				; --------------------------
-	 endif
-
 @dtbl:	
 	defw	dph0		; A:
 	defw	dph1		; B:
@@ -362,40 +382,6 @@ dph15:	dph     0,idehd$dpb0,0
 	defw	dph14		; O:
 	defw	dph15		; P:
 	
-; -----------------------------------------------------------------------------
-;    
-; Disk Parameter Block  table (DPB)
-;
-; DBP macro parameters:
-; Bytes per sector, num sec, num trk, block size, dir entries, reserved trk, HD
-;
-; -----------------------------------------------------------------------------
-
-				; --------------------------
-	cseg			; MAKE SURE DPB'S ARE IN COMMON MEMORY
-				; --------------------------
-	
-idehd$dpb0:
-	dpb 512,32,512,4096,512,1,8000h
-
-; -----------------------------------------------------------------------------
-;
-;                     >>>>>>> READ CAREFULLY <<<<<<<<
-;
-; NOTE: the disk capacity *MUST* be *LESS* than 8MBytes with DPB macro!!!
-; (See CP/M 3 System Guide par. 3.3.5)
-; But Z80-MBC2 virtual disks are exactly 8Mbytes (512 * 512 * 32),
-; so I've used a little trick to keep things simple and avoid to do the table
-; by hand... I've used for all disk an 1 reserved track, so the available 
-; disk capacity is less that 8MB (and the DPB macro works...)
-; Yeahhh... I'm lazy... :-)
-; -----------------------------------------------------------------------------
-	
-	 if	banked
-				; --------------------------
-	dseg			; CAN SET BACK TO BANKED SEGMENT IF BANKING
-				; --------------------------
-	 endif
 
 ;----------------------- INITIALIZE THE HARD DISK  ----------------------------
 	
@@ -436,28 +422,45 @@ lastdsk:
 	defb	0ffh		; Last disk number (= ff after cold boot)
 
 hdwrt:				; Write a sector (512 bytes)
+	ld	d, wrtsect$opc	; D = sector opcode
+	ld	e, 0		; E = 0: write (otir)
+	jr	hdio
+
+hdrd:				; Read a sector (512 bytes)
+	ld	d, rdsect$opc	; D = sector opcode
+	ld	e, 1		; E = 1: read (inir)
+	; fall through
+
+hdio:
 	push	bc
 	push	hl
-	call	setdts		; Set disk, track, sector (after return HL 
+	call	setdts		; Set disk, track, sector (after return HL = @dma)
 	 if	banked		; Banked system handling
-	jp	bhdwrt
+	jp	bhdio
 				; --------------------------
 	cseg			; This I/O part must be in the common bank
 				; --------------------------
-bhdwrt:	
+bhdio:	
 	ld	a,(@cbnk)	; Save current bank in the stack
 	push	af
 	ld	a,(@dbnk)	; Select the bank for disk I/O
 	call	?bnksl
 	 endif
 				; 
-				; Write current host sector (512 byte) to DMA (HL = DMA)
-	ld	c, exc$wr$opcd	; Set the EXECUTE WRITE OPCODE port into C
-	ld	a, wrtsect$opc	; Select WRITESECT opcode (IOS)
+				; I/O current host sector (512 byte) to/from DMA (HL = DMA)
+	ld	c, exc$rd$opcd	; EXECUTE opcode port (same value for rd/wr)
+	ld	a, d		; Sector opcode
 	out	(sto$opcd),a
 	ld	b, 0		; Byte counter = 256
+	bit	0, e		; E=0: write, E=1: read
+	jr	nz, hdio$in
 	otir			; Write 256 byte
 	otir			; Write 256 byte
+	jr	hdio$done
+hdio$in:
+	inir			; Read 256 byte
+	inir			; Read 256 byte
+hdio$done:
 	 if	banked
 	pop	af		; Restore previous bank
 	call	?bnksl
@@ -477,55 +480,7 @@ checkwr:
 	pop	bc
 	ret	z		; Return with A = 0 (no error)
 	ld	a, 1		; Set error code
-	ret			; Return with A = 1 (read error)
-
-
-;------------------------------------------------------------------------------
-
-
-hdrd:				; Read a sector (512 bytes)
-	push	bc
-	push	hl
-	call	setdts		; Set disk, track, sector (after return HL =
-	 if	banked		; Banked system handling
-	jp	bhdrd
-				; --------------------------
-	cseg			; This I/O part must be in the common bank
-				; --------------------------
-bhdrd:	
-	ld	a,(@cbnk)	; Save current bank in the stack
-	push	af
-	ld	a,(@dbnk)	; Select the bank for disk I/O
-	call	?bnksl
-	 endif
-				; 
-				; Read current host sector (512 byte) to DMA (HL = DMA)
-	ld	c, exc$rd$opcd	; Set the EXECUTE READ OPCODE port into C
-	ld	a, rdsect$opc	; Select READSECT opcode (IOS)
-	out	(sto$opcd),a
-	ld	b, 0		; Byte counter = 256
-	inir			; Read 256 byte
-	inir			; Read 256 byte
-	 if	banked
-	pop	af		; Restore previous bank
-	call	?bnksl
-	jp	checkrd
-				; --------------------------
-	dseg
-				; --------------------------
-	 endif
-				; 
-				; Check for errors
-checkrd:
-	ld	a, errdsk$opc	; Select ERRDISK opcode (IOS)
-	out	(sto$opcd),a
-	in	a,(exc$rd$opcd)	; Read error code into A
-	or	a		; Set Z flag
-	pop	hl
-	pop	bc
-	ret	z		; Return with A = 0 (no error)
-	ld	a, 1		; Set error code
-	ret			; Return with A = 1 (read error)
+	ret			; Return with A = 1 (read/write error)
 
 ;------------------------------------------------------------------------------
 	
@@ -564,5 +519,10 @@ settrack:
 				; Load into HL the address in @DMA
 	ld	hl,(@dma)
 	ret
+
+	cseg
+cseg$end equ	$
+	dseg
+dseg$end equ	$
 
 	end

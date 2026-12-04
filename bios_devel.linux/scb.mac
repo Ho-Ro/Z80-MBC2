@@ -9,7 +9,7 @@ lf	equ	0ah
 
 	dseg
 ?scb$ver:
-	defb	'SCB stable',cr,lf,0
+	defb	'SCB      stable',cr,lf,0
 
 	public	?scb$ver
 

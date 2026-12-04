@@ -1,3 +1,4 @@
+Makefile text eol=crlf
 *.asm text eol=crlf
 *.cfg text eol=crlf
 *.com binary

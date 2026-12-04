@@ -97,7 +97,7 @@ bioskrnl.rel: bioskrnl.mac
 	$(ZSM4) =bioskrnl
 
 boot.rel: boot.mac iosopcod.lib
-	$(ZSM4) =boot
+	$(ZSM4) =boot/dZPM3=1
 
 chario.rel: chario.mac iosopcod.lib
 	$(ZSM4) =chario

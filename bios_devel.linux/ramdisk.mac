@@ -1,20 +1,22 @@
 	title 'RAM DISK MODULE FOR Z80-MBC2 (banks 6-14) - Z80-MBC2'
 	.z80
 ;
-;	RAMDISK.MAC - RAM disk using Os banks 6-14 (9 x 32KB = 288KB)
-;	Drive M: (index 12). CP/M 3 disc label 20h "RAM-DISK288"
+;	RAMDISK.MAC - RAM disk using OS banks 6-14 (9 x 32KB = 288KB)
+;	Drive M: (index 12). CP/M 3 disc label 20h, "RAM-288K.DSK"
 ;	in the first directory entry. Shown by label-aware utilities
 ;	(3DIR, SHOW LABEL); normal DIR skips user 20h entries.
 ;	Geometry: 128 byte sectors, 128 sectors/track, 18 tracks;
-;	bounce buffer is xmov$buf from move.mac.
+;	bounce buffer uses 128B xmov$buf from move.mac;
+;	private stack uses 16-level cmn$stk from move.mac.
 ;
 ;	Memory map (512K, banked):
-;	  Os bank 0        -> physical bank 0  : banked BIOS/BDOS
-;	  Os bank 1        -> physical bank 2  : TPA (lower 32K)
-;	  Os bank 6..14    -> physical bank 7..15 : this RAM disk
-;	  physical bank 1  : common memory 08000h-0FFFFh (fixed)
+;	  OS bank 0        : banked BIOS/BDOS
+;	  OS bank 1        : TPA (lower 32K)
+;	  OS bank 2..5     : CP/M3 buffer
+;	  OS bank 6..14    : RAM disk
+;	  Physical bank 1  : common memory 08000h-0FFFFh (fixed)
 ;
-;	Assemble using Hector Peraza's ZSM4
+;	Assemble using Hector Peraza's ZSM4 (ZSM4 =RAMDISK)
 ;
 ;	Only needed for the 512K variant.
 ;
@@ -23,12 +25,6 @@ cr	equ	0dh
 lf	equ	0ah
 
 
-
-	dseg
-?ramdisk$ver:
-	defb	'RAMDISK  1.0.261128',cr,lf,0
-
-	public	?ramdisk$ver
 
 ; ---------------------------------------------------------------------
 ; Z80-MBC2 IOS equates
@@ -50,7 +46,8 @@ sec$trk		equ	128
 num$trk		equ	num$bnk * 2	
 blk$size	equ	2048
 num$dir		equ	64
-drv$ram		equ	12	; 12: drive M:
+dir$bytes	equ	num$dir * 32	; 2048 = one 2K directory block
+drv$ram		equ	'M'-'A'		; drive M:
 
 
 ; ---------------------------------------------------------------------
@@ -62,6 +59,7 @@ drv$ram		equ	12	; 12: drive M:
 	extrn	?bnksl,?bank
 	extrn	?pmsg
 	extrn	xmov$buf	; shared 128-byte bounce buffer from move.mac
+	extrn	cmn$stk
 
 	public	ramdph, ram$dpb
 
@@ -82,9 +80,11 @@ ram$wr:
 ram$rd:
 	jp	ram$rd$c
 ram$login:
-	jp	ram$login$c
+	ret			; fixed disk, nothing to do
 ram$init:
-	ret			; nothing to initialize
+	call	ram$init$c
+	ld	hl, ?ramdisk$ver
+	jp	?pmsg
 
 ram$hdr:
 	defw	ram$wr		; DPH-10: write routine
@@ -97,31 +97,30 @@ ram$hdr:
 ramdph:
 	dph	0,ram$dpb,0	; translate=0, dpb=ram$dpb, csize=0 (perm. mounted)
 
+?ramdisk$ver::
+	defb	'RAMDISK  1.0.261203',cr,lf,0
+
 ; ---------------------------------------------------------------------
 ; CSEG: common memory
 ; ---------------------------------------------------------------------
 	cseg
 
 ram$dpb:
-	dpb	sec$size,sec$trk,num$trk,blk$size,num$dir,0,0
+	dpb	sec$size,sec$trk,num$trk,blk$size,num$dir,0,8000h
 
 ; ---------------------------------------------------------------------
 ; Private data in common memory
 ; ---------------------------------------------------------------------
-ram$sp:		defs	2	; saved caller stack pointer
 ram$cbnk:	defs	1	; bank at entry (to restore)
 ram$dbnk:	defs	1	; DMA bank at entry
 ram$dma:	defs	2	; DMA address at entry
 ram$bank:	defs	1	; RAM bank 6..14
 ram$off:	defs	2	; byte offset within RAM bank
 
-ram$stk:	defs	64	; private stack while foreign banks are selected
-ram$stktop	equ	$
-
 ram$marker:
 	defb	20h		; status: disc label (CP/M 3 user number 32)
-	defb	'RAM-DISK'	; F0-F7: label name (8 characters)
-	defb	'288'		; E0-E2: label extension (3 characters)
+	defb	'RAM-288K'	; F0-F7: label name (8 characters)
+	defb	'DSK'		; E0-E2: label extension (3 characters)
 	defb	01h		; mode: bit 0 = label exists, no password/timestamps
 	defb	00h		; password decode byte
 	defb	00h,00h		; reserved
@@ -140,14 +139,8 @@ ram$marker:
 ; Exit:   bank 0 selected, @cbnk unchanged, A clobbered
 ram$copy:
 	push	af
-	push	hl
-	push	de
-	push	bc
 	ld	a,(ram$bank)
-	call	?bank		; select RAM bank (window 0000h-7FFFh)
-	pop	bc
-	pop	de
-	pop	hl
+	call	?bank		; select RAM bank (BC/DE/HL preserved)
 	ldir			; copy bounce <-> RAM bank
 	xor	a
 	call	?bank		; back to bank 0
@@ -155,16 +148,13 @@ ram$copy:
 	ret
 
 ; ---------------------------------------------------------------------
-; LOGIN: check marker, format on first use
+; INIT: check marker, format on first use
 ; ---------------------------------------------------------------------
-ram$login$c:
+ram$init$c:
 	push	bc
-	push	de
 	push	hl
-	push	ix
-	push	iy
-	ld	(ram$sp),sp
-	ld	sp,ram$stktop
+	ld	(cmn$stk),sp	; swap to stack in common memory
+	ld	sp,cmn$stk
 
 	ld	a,(@cbnk)
 	ld	(ram$cbnk),a
@@ -175,7 +165,7 @@ ram$login$c:
 	in	a,(exc$rd$opcd)
 	and	0c0h
 	cp	080h
-	jr	nz,login$done
+	jr	nz,init$done
 
 	; read the first directory entry (bank 6, offset 0)
 	ld	a,bnk$first
@@ -190,48 +180,41 @@ ram$login$c:
 	; label = 20h, "RAM-DISK288", 01h
 	ld	a,(xmov$buf)
 	cp	20h
-	jr	nz,login$format
+	jr	nz,init$format
 	ld	hl,xmov$buf+1
 	ld	a,(hl)
 	cp	'R'
-	jr	nz,login$format
+	jr	nz,init$format
 	inc	hl
 	ld	a,(hl)
 	cp	'A'
-	jr	nz,login$format
+	jr	nz,init$format
 	inc	hl
 	ld	a,(hl)
 	cp	'M'
-	jr	nz,login$format
+	jr	nz,init$format
 	inc	hl
 	ld	a,(hl)
 	cp	'-'
-	jr	nz,login$format
+	jr	nz,init$format
 	ld	a,(xmov$buf+12)
 	cp	01h
-	jr	nz,login$format
-	jr	login$done
+	jr	nz,init$format
+	jr	init$done
 
-login$format:
-	; fill banks 6..14 with 0E5h
-	ld	b,num$bnk
-	ld	c,bnk$first
-fmt$loop:
-	push	bc
-	ld	a,c
+init$format:
+	; Only the directory needs to be empty: num$dir entries x 32 bytes
+	; = 2048 bytes = one 2K block = records 0..15, all in bank 6.
+	; Data blocks are never read while they are unallocated.
+	ld	a,bnk$first
 	call	?bank
 	ld	hl,0
 	ld	de,1
 	ld	(hl),0e5h
-	ld	bc,32767
-	ldir
-	pop	bc
-	inc	c
-	djnz	fmt$loop
+	ld	bc,dir$bytes-1
+	ldir			; fill the directory block with 0E5h
 
 	; write the disc label as first directory entry
-	ld	a,bnk$first
-	call	?bank
 	ld	hl,ram$marker
 	ld	de,0
 	ld	bc,32
@@ -239,14 +222,11 @@ fmt$loop:
 	xor	a
 	call	?bank
 
-login$done:
+init$done:
 	ld	a,(ram$cbnk)
 	call	?bnksl
-	ld	sp,(ram$sp)
-	pop	iy
-	pop	ix
+	ld	sp,(cmn$stk)
 	pop	hl
-	pop	de
 	pop	bc
 	ret
 
@@ -255,72 +235,12 @@ login$done:
 ; ---------------------------------------------------------------------
 ram$rd$c:
 	push	bc
-	push	de
 	push	hl
-	push	ix
-	push	iy
-	ld	(ram$sp),sp
-	ld	sp,ram$stktop
+	ld	(cmn$stk),sp	; swap to stack in common memory
+	ld	sp,cmn$stk
 
-	; save banked BIOS parameters before any bank switch
-	ld	a,(@cbnk)
-	ld	(ram$cbnk),a
-	ld	a,(@dbnk)
-	ld	(ram$dbnk),a
-	ld	hl,(@dma)
-	ld	(ram$dma),hl
-
-	; only a 512K system has banks 6-14 available
-	ld	a,sysflag$opc
-	out	(sto$opcd),a
-	in	a,(exc$rd$opcd)
-	and	0c0h
-	cp	080h
-	jr	nz,rd$err
-
-	; 128 byte sectors: 18 tracks * 128 sectors = 2304 sectors
-	; @trk/@sect are 0-based (PSH=0 leaves them unchanged)
-	ld	a,(@trk+1)
-	or	a
-	jr	nz,rd$err
-	ld	a,(@trk)
-	cp	num$trk
-	jr	nc,rd$err
-	ld	c,a			; C = track
-
-	ld	a,(@sect+1)
-	or	a
-	jr	nz,rd$err
-	ld	a,(@sect)
-	cp	128
-	jr	nc,rd$err
-	ld	b,a			; B = sector
-
-	; bank = 6 + track/2, offset = (track&1)*16384 + sector*128
-	srl	c			; C = track/2, carry = track parity
-	ld	a,c
-	push	af			; keep parity in F
-	add	a,bnk$first
-	ld	(ram$bank),a
-	pop	af			; restore parity
-	ld	a,0
-	jr	nc,rd$off0
-	ld	a,040h			; second half of the 32K bank
-rd$off0:
-	push	af
-	ld	hl,0
-	ld	l,b			; B = sector
-	add	hl,hl			; sector * 128
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	pop	af
-	add	a,h			; HL = (track&1)*16384 + sector*128
-	ld	h,a
-	ld	(ram$off),hl
+	call	ram$prep	; save params, validate, calc offset
+	jr	c,ram$err
 
 	; RAM bank -> bounce buffer
 	ld	hl,(ram$off)
@@ -337,94 +257,19 @@ rd$off0:
 	ldir
 
 	xor	a
-	jr	rd$exit
-rd$err:
-	ld	a,1
-
-rd$exit:
-	push	af
-	xor	a
-	call	?bank		; bank 0
-	ld	a,(ram$cbnk)
-	call	?bnksl		; restore bank at entry
-	pop	af
-	ld	sp,(ram$sp)
-	pop	iy
-	pop	ix
-	pop	hl
-	pop	de
-	pop	bc
-	ret
+	jr	ram$exit
 
 ; ---------------------------------------------------------------------
 ; WRITE one 128 byte sector
 ; ---------------------------------------------------------------------
 ram$wr$c:
 	push	bc
-	push	de
 	push	hl
-	push	ix
-	push	iy
-	ld	(ram$sp),sp
-	ld	sp,ram$stktop
+	ld	(cmn$stk),sp	; swap to stack in common memory
+	ld	sp,cmn$stk
 
-	; save banked BIOS parameters before any bank switch
-	ld	a,(@cbnk)
-	ld	(ram$cbnk),a
-	ld	a,(@dbnk)
-	ld	(ram$dbnk),a
-	ld	hl,(@dma)
-	ld	(ram$dma),hl
-
-	ld	a,sysflag$opc
-	out	(sto$opcd),a
-	in	a,(exc$rd$opcd)
-	and	0c0h
-	cp	080h
-	jr	nz,wr$err
-
-	; 128 byte sectors: 18 tracks * 128 sectors = 2304 sectors
-	ld	a,(@trk+1)
-	or	a
-	jr	nz,wr$err
-	ld	a,(@trk)
-	cp	num$trk
-	jr	nc,wr$err
-	ld	c,a			; C = track
-
-	ld	a,(@sect+1)
-	or	a
-	jr	nz,wr$err
-	ld	a,(@sect)
-	cp	128
-	jr	nc,wr$err
-	ld	b,a			; B = sector
-
-	; bank = 6 + track/2, offset = (track&1)*16384 + sector*128
-	srl	c			; C = track/2, carry = track parity
-	ld	a,c
-	push	af			; keep parity in F
-	add	a,bnk$first
-	ld	(ram$bank),a
-	pop	af			; restore parity
-	ld	a,0
-	jr	nc,wr$off0
-	ld	a,040h			; second half of the 32K bank
-wr$off0:
-	push	af
-	ld	hl,0
-	ld	l,b			; B = sector
-	add	hl,hl			; sector * 128
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	add	hl,hl
-	pop	af
-	add	a,h			; HL = (track&1)*16384 + sector*128
-	ld	h,a
-	ld	(ram$off),hl
+	call	ram$prep	; save params, validate, calc offset
+	jr	c,ram$err
 
 	; DMA -> bounce buffer (select DMA bank)
 	ld	a,(ram$dbnk)
@@ -441,23 +286,85 @@ wr$off0:
 	call	ram$copy
 
 	xor	a
-	jr	wr$exit
-wr$err:
+	jr	ram$exit
+
+ram$err:
 	ld	a,1
 
-wr$exit:
+ram$exit:
 	push	af
 	xor	a
-	call	?bank
+	call	?bank		; bank 0
 	ld	a,(ram$cbnk)
-	call	?bnksl
+	call	?bnksl		; restore bank at entry
 	pop	af
-	ld	sp,(ram$sp)
-	pop	iy
-	pop	ix
+	ld	sp,(cmn$stk)	; restore caller stack pointer
 	pop	hl
-	pop	de
 	pop	bc
 	ret
+
+; ---------------------------------------------------------------------
+; Common setup: save banked params, validate track/sector, calc offset.
+; Entry:  on private stack (cmn$stk), caller regs saved.
+; Exit:   NC, ram$bank/ram$off set.  CY on invalid request.
+; ---------------------------------------------------------------------
+ram$prep:
+	; save banked BIOS parameters before any bank switch
+	ld	a,(@cbnk)
+	ld	(ram$cbnk),a
+	ld	a,(@dbnk)
+	ld	(ram$dbnk),a
+	ld	hl,(@dma)
+	ld	(ram$dma),hl
+
+	; 128 byte sectors: 18 tracks * 128 sectors = 2304 sectors
+	; @trk/@sect are 0-based (PSH=0 leaves them unchanged)
+	ld	a,(@trk+1)
+	or	a
+	jr	nz,ram$prep$err
+	ld	a,(@trk)
+	cp	num$trk
+	jr	nc,ram$prep$err
+	ld	c,a			; C = track
+
+	ld	a,(@sect+1)
+	or	a
+	jr	nz,ram$prep$err
+	ld	a,(@sect)
+	cp	128
+	jr	nc,ram$prep$err
+	ld	b,a			; B = sector
+
+	; bank = 6 + track/2, offset = (track&1)*16384 + sector*128
+	srl	c			; C = track/2, carry = track parity
+	ld	a,c
+	push	af			; keep parity in F
+	add	a,bnk$first
+	ld	(ram$bank),a
+	pop	af			; restore parity
+	ld	a,0
+	jr	nc,ram$off0
+	ld	a,040h			; second half of the 32K bank
+ram$off0:
+	push	af
+	ld	h,b			; H = sector (B already set from validation)
+	ld	l,0			; L = 0
+	srl	h			; H >> 1, Carry = sector_bit0
+	rr	l			; L rotates through Carry => L = sector_bit0 * 128
+	pop	af
+	add	a,h			; HL = (track&1)*16384 + sector*128
+	ld	h,a
+	ld	(ram$off),hl
+	or	a			; NC = success
+	ret
+
+ram$prep$err:
+	scf
+	ret
+
+	cseg
+cseg$end equ	$
+	dseg
+dseg$end equ	$
 
 	end

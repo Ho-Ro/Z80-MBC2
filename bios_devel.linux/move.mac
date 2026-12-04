@@ -30,7 +30,7 @@ lf	equ	0ah
 
 	dseg
 ?move$ver:
-	defb	'MOVE     1.0.261128',cr,lf,0
+	defb	'MOVE     1.0.261203',cr,lf,0
 
 	public	?move$ver
 
@@ -160,8 +160,8 @@ xmov$buf: defs	128		; 128 byte bounce buffer
 	jr	z,mover		; no
 	xor	a		; yes, reset flag
 	ld	(xmov$flag),a
-	ld	(cmnstk),sp	; Swap to stack in common memory
-	ld	sp,cmnstk
+	ld	(cmn$stk),sp	; Swap to stack in common memory
+	ld	sp,cmn$stk
 	ld	a,(@cbnk)	; Get and save current bank
 	push	af
 	ex	de,hl		; Swap registers for Z80 block move
@@ -183,7 +183,7 @@ xmov$buf: defs	128		; 128 byte bounce buffer
 	ex	de,hl
 	pop	af
 	call	?bnksl		; Restore saved bank
-	ld	sp,(cmnstk)	;  and stack pointer
+	ld	sp,(cmn$stk)	;  and stack pointer
 	ret			; Return
 mover:
   endif
@@ -206,10 +206,11 @@ mover:
   endif
 	ret
 
+public cmn$stk
   if banked
 	cseg
-	defs	24		; 12-level stack in common
-cmnstk:	defs	2
+	defs	32		; 16-level stack in common, also used by ramdisk
+cmn$stk:	defs	2
 
     if DBG
 	defs	24		; debugging stack in common

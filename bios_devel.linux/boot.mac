@@ -31,10 +31,6 @@
 cr	equ	0dh
 lf	equ	0ah
 
-	dseg
-?boot$ver:
-	defb	'BOOT     S220918-R031125',cr,lf,0
-
 
 ; DEFINE LOGICAL VALUES:
 true	equ	-1
@@ -106,6 +102,10 @@ sdmount$opc equ	087h		; SDMOUNT opcode
 				; --------------------------
 	 endif
 
+?boot$ver:
+	defb	'BOOT     1.0.261203',cr,lf,0
+
+
 				; HARDWARE INITIALIZATION OTHER THAN CHARACTER AND DISK I/O
 
 ?init:
@@ -164,12 +164,7 @@ ram$size:
 
 	; Every module provides its own version string
 	; No need to touch this file if a module is changed
-	; BIOSKRNL	S170319 (stable)
-	; BOOT		S220918-R141025 (stable)
-	; CHARIO	S210918-R210923-Dxxxx25 (WIP)
-	; MOVE		S290918 (stable)
-	; SCB		- (stable)
-	; VDISK		S200918-Dxxxx25 (WIP)
+	; RAMDISK.MAC prints the message in its init routine
 
 	ld	hl,?bioskrnl$ver
 	call	?pmsg
@@ -487,7 +482,7 @@ bdosgo:	jp	bdos		; READ RECORDS
 
 				; CCP NOT FOUND ERROR MESSAGE:
 ccp$msg:
-	defb	cr,lf,'BIOS ERR ON A: NO CCP.COM FILE',0
+	defb	cr,lf,'BOOT: NO CCP.COM',0
 
 
 				; FCB FOR CCP.COM FILE LOADING:
@@ -507,16 +502,13 @@ signon$msg1:
 	defb	cr,lf,'Z80-MBC2 '
 signon$size:
 	defb	'128 KB'	; DEFAULT: changed according SYSFLAGS
-  if	banked
-	defb	' (Banked)'
-  endif
-	defb	' CP/M Plus'
+	defb	' CP/M3'
   if ZPM3
-	defb	' with ZPM3'
+	defb	' / ZPM3'
   endif
   if	DBG			;AGN - debugging version
 	defb	' (DEBUG)'
   endif
-	defb	' - BIOS:',cr,lf,0
+	defb	cr,lf,0
 	end
 
