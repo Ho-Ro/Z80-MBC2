@@ -108,6 +108,7 @@ S220718-D090126   Ho-Ro: Refactor menu - tested with ATmega1284p @ 24 MHz
 2.0.260126        Ho-Ro: Add tinybasic to IOS flash ('T')
 2.0.260205        Ho-Ro: HEX loader in IOS replaces iLoad, add WozMon to IOS flash ('W')
 2.0.260206        Ho-Ro: Handle SD card errors on startup, open menu if SD boot requested
+2.0.261219        Ho-Ro: Fix IOS interrupt handling; terminate RTC read when ready
 --------------------------------------------------------------------------------- */
 // clang-format off
 
@@ -119,7 +120,7 @@ S220718-D090126   Ho-Ro: Refactor menu - tested with ATmega1284p @ 24 MHz
 #define HW_STRING "\r\n\nZ80-MBC2-NG - A040618 - ATmega1284p"
 #endif
 
-#define VERSION_STRING "2.0.260206"
+#define VERSION_STRING "2.0.261210"
 #define BUILD_STRING __DATE__ " " __TIME__
 
 // ------------------------------------------------------------------------------
@@ -293,9 +294,10 @@ enum          baudRecCheck  {BLK, CHECK}; // Used to set on/off the baud recover
 byte          ioAddress;                  // Virtual I/O address. Only two possible addresses are valid (0x00 and 0x01)
 byte          ioData;                     // Data byte used for the I/O operation
 byte          ioOpcode       = 0xFF;      // I/O operation Opcode (0xFF means "No Operation")
-byte          ioOpcodeUser   = 0xFF;      // User I/O operation Opcode (0xFF means "No Operation")
+byte          ioOpcodeUser   = 0xFF;      // Saved (interrupted) I/O operation Opcode (0xFF means "No Operation")
 word          ioByteCnt      = 0;         // Exchanged bytes counter during an I/O operation
-word          ioByteCntUser  = 0;         // Exchanged bytes counter during an user I/O operation
+word          ioByteCntUser  = 0;         // Exchanged bytes counter during a saved (interrupted) I/O operation
+bool          ioRestored     = false;     // Current EXECUTE already restored the saved context
 byte          tempByte;                   // Temporary variable (buffer)
 byte          moduleGPIO     = 0;         // Set to 1 if the module is found, 0 otherwise
 byte          SPPmode        = 0;         // Set to 1 if the GPIO port is used as a standard SPP (SPP Adapter)
@@ -1078,6 +1080,32 @@ void setup() {
 //         a STORE Opcode operation before each data byte after the first one.
 // .........................................................................................................
 
+// Restore the saved (interrupted) I/O context, if any, and pop it.
+// The saved context is consumed once: the resumed operation will restore
+// OPC_NO_OP when it completes, instead of restoring itself forever.
+void restoreIoContext() {
+    ioOpcode = ioOpcodeUser;
+    ioByteCnt = ioByteCntUser;
+    ioOpcodeUser = OPC_NO_OP; // Pop the saved context
+    ioByteCntUser = 0;
+    ioRestored = true;        // Do not restore a second time in this call
+}
+
+// A WRITESECT/READSECT transfer keeps its progress in ioByteCnt, but the
+// rest of its state (bufferSD, the open file position, the selected
+// track/sector) is global.  A non-disk op (SYSIRQ, serial, ...) leaves that
+// state untouched, so the transfer can be suspended and resumed.  A new disk
+// op would move it, so a pending transfer must be dropped in that case.
+bool isDiskTransfer( byte opcode ) {
+    return ( opcode == OPC_WRITESECT ) || ( opcode == OPC_READSECT );
+}
+
+bool isDiskOpcode( byte opcode ) {
+    return ( opcode == OPC_SELDISK ) || ( opcode == OPC_SELTRACK ) ||
+           ( opcode == OPC_SELSECT ) || ( opcode == OPC_WRITESECT ) ||
+           ( opcode == OPC_READSECT ) || ( opcode == OPC_SDMOUNT );
+}
+
 
 void loop() {
     if ( !digitalRead( WAIT_ ) ) {
@@ -1094,8 +1122,21 @@ void loop() {
             ioData = PINA;                  // Read Z80 data bus D0-D7 (PA0-PA7)
             if ( ioAddress ) {              // Check the I/O address (only AD0 is checked!)
                 // .........................................................................................................
-                if ( ioOpcode != OPC_NO_OP ) { // Non-atomic user action was interrupted
-                    ioOpcodeUser = ioOpcode;   // Save user context
+                if ( ioData == OPC_NO_OP ) {
+                    // Explicit "No Operation" aborts any pending operation
+                    // and drops a saved context instead of resuming it later.
+                    ioOpcodeUser = OPC_NO_OP;
+                    ioByteCntUser = 0;
+                } else if ( isDiskTransfer( ioOpcode ) && isDiskOpcode( ioData ) ) {
+                    // The new disk op would move bufferSD / the file position
+                    // under the pending transfer, so it cannot be resumed.
+                    ioOpcodeUser = OPC_NO_OP;
+                    ioByteCntUser = 0;
+                } else if ( ioOpcode != OPC_NO_OP ) {
+                    // Save a pending operation so it can be resumed after the
+                    // new one completes.  Non-disk ops leave the shared disk
+                    // state of a WRITESECT/READSECT transfer untouched.
+                    ioOpcodeUser = ioOpcode;
                     ioByteCntUser = ioByteCnt;
                 }
                 ioOpcode = ioData; // Store the I/O Opcode
@@ -1109,6 +1150,7 @@ void loop() {
                 // The code of the I/O write operation (Opcode) must be previously stored with a STORE Opcode operation.
                 // .........................................................................................................
                 //
+                ioRestored = false;
                 switch ( ioOpcode ) {
                     // Execute the requested I/O WRITE Opcode. The 0xFF value is reserved as "No operation".
                 case OPC_USER_LED:
@@ -1295,6 +1337,7 @@ void loop() {
                     if ( !ioByteCnt ) {
                         // LSB
                         trackSel = ioData;
+                        ioByteCnt++;
                     } else {
                         // MSB
                         trackSel = ( ( (word)ioData ) << 8 ) | lowByte( trackSel );
@@ -1308,10 +1351,8 @@ void loop() {
                             else
                                 diskErr = 18; // Illegal sector number
                         }
-                        ioOpcode = ioOpcodeUser;   // All done
-                        ioByteCnt = ioByteCntUser; // Restore user context
+                        restoreIoContext(); // All done
                     }
-                    ioByteCnt++;
                     break;
 
                 case OPC_SELSECT:
@@ -1400,16 +1441,18 @@ void loop() {
                             diskErr = writeSD( bufferSD, &numWriBytes );
                             if ( numWriBytes < 32 )
                                 diskErr = 19; // Reached an unexpected EOF
-                            if ( ioByteCnt >= 511 ) {
-                                // Finalize write operation and check result (if no previous error occurred)
-                                if ( !diskErr )
-                                    diskErr = writeSD( NULL, &numWriBytes );
-                                ioOpcode = ioOpcodeUser;   // All done
-                                ioByteCnt = ioByteCntUser; // Restore user context
-                            }
                         }
                     }
-                    ioByteCnt++; // Increment the counter of the exchanged data bytes
+                    if ( ioByteCnt >= 511 ) {
+                        // 512th byte exchanged: finalize the write (only if no
+                        // error occurred) and complete the operation even after
+                        // an error, so that a failed WRITESECT does not stick.
+                        if ( !diskErr )
+                            diskErr = writeSD( NULL, &numWriBytes );
+                        restoreIoContext(); // All done
+                    } else {
+                        ioByteCnt++; // Increment the counter of the exchanged data bytes
+                    }
                     break;
 
                 case OPC_SETBANK:
@@ -1789,9 +1832,8 @@ void loop() {
                     verbosity = ioData;
                     break;
                 } // switch ( ioOpcode )
-                if ( ( ioOpcode != OPC_SELTRACK ) && ( ioOpcode != OPC_WRITESECT ) ) {
-                    ioOpcode = ioOpcodeUser;   // All done for the single byte Opcodes
-                    ioByteCnt = ioByteCntUser; // Restore user context
+                if ( !ioRestored && ( ioOpcode != OPC_SELTRACK ) && ( ioOpcode != OPC_WRITESECT ) ) {
+                    restoreIoContext(); // All done for the single byte Opcodes
                 }
             }
 
@@ -1862,6 +1904,7 @@ void loop() {
                 //       a STORE Opcode operation before each data byte after the first one.
                 // .........................................................................................................
                 //
+                ioRestored = false;
                 switch ( ioOpcode ) {
                     // Execute the requested I/O READ Opcode. The 0xFF value is reserved as "No operation".
                 case OPC_USER_KEY:
@@ -1991,13 +2034,13 @@ void loop() {
                                 break;
                             }
                             ioByteCnt++;
+                            if ( ioByteCnt >= 7 )
+                                restoreIoContext(); // All done after the 7th data byte
                         } else {
-                            ioOpcode = ioOpcodeUser;   // All done
-                            ioByteCnt = ioByteCntUser; // Restore user context
+                            restoreIoContext(); // Overread: nothing to do
                         }
                     } else {
-                        ioOpcode = ioOpcodeUser;   // Nothing to do
-                        ioByteCnt = ioByteCntUser; // Restore user context
+                        restoreIoContext(); // RTC not present: nothing to do
                     }
                     break;
 
@@ -2091,10 +2134,10 @@ void loop() {
                             ioData = bufferSD[ tempByte ]; // If no errors, exchange current data byte with the CPU
                     }
                     if ( ioByteCnt >= 511 ) {
-                        ioOpcode = ioOpcodeUser;   // All done
-                        ioByteCnt = ioByteCntUser; // Restore user context
+                        restoreIoContext(); // All done
+                    } else {
+                        ioByteCnt++; // Increment the counter of the exchanged data bytes
                     }
-                    ioByteCnt++; // Increment the counter of the exchanged data bytes
                     break;
 
                 case OPC_SDMOUNT:
@@ -2272,9 +2315,8 @@ void loop() {
                     ioData = verbosity;
                     break;
                 } // switch ( ioOpcode )
-                if ( ( ioOpcode != OPC_DATETIME ) && ( ioOpcode != OPC_READSECT ) ) {
-                    ioOpcode = ioOpcodeUser;   // All done for the single byte Opcodes
-                    ioByteCnt = ioByteCntUser; // Restore user context
+                if ( !ioRestored && ( ioOpcode != OPC_DATETIME ) && ( ioOpcode != OPC_READSECT ) ) {
+                    restoreIoContext(); // All done for the single byte Opcodes
                 }
             } // EXECUTE READ Opcode
 
