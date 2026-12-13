@@ -58,6 +58,9 @@ void SC16IS752_WriteByte(uint8_t channel, uint8_t val) {
 
 
 int SC16IS752_ReadByte(uint8_t channel) {
+#ifdef AUTOXONXOFF
+  SC16IS752_CheckRxFlowControl(channel);
+#endif
   uint8_t val = SC16IS752_ReadRegister(channel, SC16IS752_REG_RHR);
   if ( verbosity > 2 )
     Serial.printf( F( "???SIO%c: ReadByte 0x%02X %c\r\n" ),
@@ -176,6 +179,63 @@ void SC16IS752_FIFOEnable(uint8_t channel, uint8_t fifo_enable) {
   return;
 }
 
+#ifdef AUTOXONXOFF
+
+static uint8_t softXonXoff[2] = { 0, 0 };
+static uint8_t rxXoffSent[2]  = { 0, 0 };
+
+void SC16IS752_CheckRxFlowControl(uint8_t channel) {
+  if ( !softXonXoff[channel] )
+    return;
+  uint8_t rxlvl = SC16IS752_ReadRegister(channel, SC16IS752_REG_RXLVL);
+  if ( !rxXoffSent[channel] && rxlvl >= 48 ) {
+    SC16IS752_WriteRegister(channel, SC16IS752_REG_THR, 0x13); // send ^S (XOFF)
+    rxXoffSent[channel] = 1;
+  } else if ( rxXoffSent[channel] && rxlvl <= 8 ) {
+    SC16IS752_WriteRegister(channel, SC16IS752_REG_THR, 0x11); // send ^Q (XON)
+    rxXoffSent[channel] = 0;
+  }
+}
+
+void SC16IS752_SetAutoHandshake(uint8_t channel, uint8_t AutoRTS, uint8_t AutoCTS, uint8_t AutoXonXoff) {
+  if ( verbosity > 2 )
+    Serial.printf(F("???SIO%c: SetAutoHandshake RTS=%d, CTS=%d, XonXoff=%d\r\n"),
+                  'A' + channel, AutoRTS, AutoCTS, AutoXonXoff);
+
+  softXonXoff[channel] = AutoXonXoff ? 1 : 0;
+  rxXoffSent[channel]  = 0;
+
+  uint8_t temp_lcr = SC16IS752_ReadRegister(channel, SC16IS752_REG_LCR);
+
+  // Unlock EFR and ensure Enhanced Functions (EFR[4] = 1) are enabled
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_LCR, 0xBF);
+  uint8_t temp_efr = SC16IS752_ReadRegister(channel, SC16IS752_REG_EFR);
+  temp_efr &= 0x30; // clear RTS/CTS (7:6) and XON/XOFF (3:0)
+  temp_efr |= 0x10; // keep EFR[4] = 1
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_EFR, temp_efr);
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_LCR, temp_lcr);
+
+  // Configure TCR for AutoRTS
+  uint8_t temp_mcr = SC16IS752_ReadRegister(channel, SC16IS752_REG_MCR);
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_MCR, temp_mcr | 0x04);
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_TCR, 0x2C);
+
+  // Activate hardware RTS/CTS or hardware RX-XON/XOFF compare (EFR[1:0] = 10)
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_LCR, 0xBF);
+  if ( AutoRTS )
+    temp_efr |= 0x40;
+  if ( AutoCTS )
+    temp_efr |= 0x80;
+  if ( AutoXonXoff ) {
+    SC16IS752_WriteRegister(channel, SC16IS752_REG_XON1, 0x11);  // ^Q (DC1 / XON)
+    SC16IS752_WriteRegister(channel, SC16IS752_REG_XOFF1, 0x13); // ^S (DC3 / XOFF)
+    temp_efr |= 0x02; // EFR[1:0] = 10: HW pauses TX on incoming XOFF1/XON1; AVR handles RX XOFF/XON
+  }
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_EFR, temp_efr);
+  SC16IS752_WriteRegister(channel, SC16IS752_REG_LCR, temp_lcr);
+}
+
+#else
 
 void SC16IS752_SetAutoHandshake(uint8_t channel, uint8_t AutoRTS, uint8_t AutoCTS) {
   if ( verbosity > 2 )
@@ -194,10 +254,11 @@ void SC16IS752_SetAutoHandshake(uint8_t channel, uint8_t AutoRTS, uint8_t AutoCT
   return;
 }
 
+#endif
 
 void SC16IS752_FIFOSetTriggerLevel(uint8_t channel, uint8_t rx_fifo, uint8_t length) {
   if ( verbosity > 2 )
-    Serial.printf(F("???SIO%c: FIFOSetTriggerLevel(%s_FIFO: &d\r\n"),
+    Serial.printf(F("???SIO%c: FIFOSetTriggerLevel(%s_FIFO: %d\r\n"),
                   'A' + channel, rx_fifo ? "RX" : "TX", length);
   uint8_t temp_reg = SC16IS752_ReadRegister(channel, SC16IS752_REG_MCR);
   SC16IS752_WriteRegister(channel, SC16IS752_REG_MCR,temp_reg | 0x04);   //SET MCR[2] to '1' to use TLR register or trigger level control in FCR register
@@ -214,7 +275,6 @@ void SC16IS752_FIFOSetTriggerLevel(uint8_t channel, uint8_t rx_fifo, uint8_t len
   } else {
     SC16IS752_WriteRegister(channel, SC16IS752_REG_TLR, length >> 2);  //Rx FIFO Trigger level setting (0000LLLL)
   }
-  SC16IS752_WriteRegister(channel, SC16IS752_REG_EFR, temp_efr);  //restore EFR register
   SC16IS752_WriteRegister(channel, SC16IS752_REG_LCR, temp_reg);  //restore LCR register
   return;
 }

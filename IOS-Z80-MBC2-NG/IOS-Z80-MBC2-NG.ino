@@ -1111,8 +1111,7 @@ void loop() {
     if ( !digitalRead( WAIT_ ) ) {
         // I/O operaton requested
 
-        if ( !digitalRead( WR_ ) ) {
-            // I/O WRITE operation requested
+        if ( !digitalRead( WR_ ) ) { // I/O WRITE operation requested
 
             // ----------------------------------------
             // VIRTUAL I/O WRITE OPERATIONS ENGINE
@@ -1121,7 +1120,7 @@ void loop() {
             ioAddress = digitalRead( AD0 ); // Read Z80 address bus line AD0 (PC2)
             ioData = PINA;                  // Read Z80 data bus D0-D7 (PA0-PA7)
             if ( ioAddress ) {              // Check the I/O address (only AD0 is checked!)
-                // .........................................................................................................
+                //
                 if ( ioData == OPC_NO_OP ) {
                     // Explicit "No Operation" aborts any pending operation
                     // and drops a saved context instead of resuming it later.
@@ -1130,6 +1129,12 @@ void loop() {
                 } else if ( isDiskTransfer( ioOpcode ) && isDiskOpcode( ioData ) ) {
                     // The new disk op would move bufferSD / the file position
                     // under the pending transfer, so it cannot be resumed.
+                    ioOpcodeUser = OPC_NO_OP;
+                    ioByteCntUser = 0;
+                } else if ( ioOpcode == OPC_DATETIME && ioByteCnt >= 6 ) {
+                    // Fuzix reads only 6 time bytes and no temperature,
+                    // thus blocking the raising of the RX interrupt.
+                    // Leave once a new opcode starts after the six time bytes.
                     ioOpcodeUser = OPC_NO_OP;
                     ioByteCntUser = 0;
                 } else if ( ioOpcode != OPC_NO_OP ) {
@@ -1141,14 +1146,11 @@ void loop() {
                 }
                 ioOpcode = ioData; // Store the I/O Opcode
                 ioByteCnt = 0;     // Reset the exchanged bytes counter
-            } else {
-                // .........................................................................................................
-                //
-                // AD0 = 0 (I/O write address = 0x00). EXECUTE WRITE Opcode.
+            } else { // AD0 = 0 (I/O write address = 0x00). EXECUTE WRITE Opcode.
                 //
                 // Execute the previously stored I/O write Opcode with the current data.
                 // The code of the I/O write operation (Opcode) must be previously stored with a STORE Opcode operation.
-                // .........................................................................................................
+                //
                 //
                 ioRestored = false;
                 switch ( ioOpcode ) {
@@ -1286,7 +1288,7 @@ void loop() {
                     //
                     // "Disk file" filename convention:
                     //
-                    // Every "disk file" must follow the sintax "DSsNnn.DSK" where
+                    // Every "disk file" must follow the syntax "DSsNnn.DSK" where
                     //
                     //    "s" is the "disk set" and must be in the [0..9] range (always one numeric ASCII character)
                     //    "nn" is the "disk number" and must be in the [00..99] range (always two numeric ASCII characters)
@@ -1807,11 +1809,19 @@ void loop() {
                                     Serial.printf( F( "disable\r\n" ) );
                                 SC16IS752_SetAutoHandshake( channel, 0, 0 );
                                 break;
+#ifdef AUTOXONXOFF
+                            case 1:
+                                if ( verbosity > 1 )
+                                    Serial.printf( F( "auto Xon/Xoff\r\n" ) );
+                                SC16IS752_SetAutoHandshake( channel, 0, 0, 1 );
+                                break;
+#else
                             case 1:
                                 if ( verbosity > 1 )
                                     Serial.printf( F( "auto Xon/Xoff (NYI)\r\n" ) );
                                 SC16IS752_SetAutoHandshake( channel, 0, 0 );
                                 break;
+#endif
                             case 2:
                                 if ( verbosity > 1 )
                                     Serial.printf( F( "auto RTS/CTS\r\n" ) );
@@ -1843,8 +1853,7 @@ void loop() {
             digitalWrite( WAIT_RES_, HIGH ); // Now Z80 is in DMA, so it's safe set WAIT_RES_ HIGH again
             digitalWrite( BUSREQ_, HIGH );   // Resume Z80 from DMA
 
-        } else if ( !digitalRead( RD_ ) ) {
-            // I/O READ operation requested
+        } else if ( !digitalRead( RD_ ) ) {  // I/O READ operation requested
 
             // ----------------------------------------
             // VIRTUAL I/O READ OPERATIONS ENGINE
@@ -1853,12 +1862,12 @@ void loop() {
             ioAddress = digitalRead( AD0 ); // Read Z80 address bus line AD0 (PC2)
             ioData = 0;                     // Clear input data buffer
             if ( ioAddress ) {              // Check the I/O address (only AD0 is checked!)
-                // .........................................................................................................
+                //
                 //
                 // AD0 = 1 (I/O read address = 0x01). SERIAL RX.
                 //
                 // Execute a Serial I/O Read operation.
-                // .........................................................................................................
+                //
                 //
                 //
                 // SERIAL RX:
@@ -1874,7 +1883,7 @@ void loop() {
 
                 //
                 // DEBUG ----------------------------------
-                if ( verbosity > 1 ) {
+                if ( verbosity > 2 ) {
                     Serial.println();
                     Serial.print( F( "DEBUG: SER RX" ) );
                     Serial.print( F( " - irqStatus = " ) );
@@ -1893,7 +1902,7 @@ void loop() {
                 irqStatus = irqStatus & B11111110; // Reset the serial Rx IRQ status bit (see SYSIRQ Opcode)
                 RxDoneFlag = 1;
             } else {
-                // .........................................................................................................
+                //
                 //
                 // AD0 = 0 (I/O read address = 0x00). EXECUTE READ Opcode.
                 //
@@ -1902,7 +1911,7 @@ void loop() {
                 //
                 // NOTE: For multi-byte read Opcode (as DATETIME) read sequentially all the data bytes without to send
                 //       a STORE Opcode operation before each data byte after the first one.
-                // .........................................................................................................
+                //
                 //
                 ioRestored = false;
                 switch ( ioOpcode ) {
@@ -2388,6 +2397,18 @@ void loop() {
             }
         }
     }
+
+#ifdef AUTOXONXOFF
+    if ( moduleSIO ) {
+        static unsigned long lastSioCheck = 0;
+        if ( ( micros() - lastSioCheck ) >= 1000 ) {
+            lastSioCheck = micros();
+            SC16IS752_CheckRxFlowControl( 0 );
+            SC16IS752_CheckRxFlowControl( 1 );
+        }
+    }
+#endif
+
 } // void loop()
 
 

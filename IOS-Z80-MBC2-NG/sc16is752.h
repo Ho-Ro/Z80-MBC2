@@ -8,6 +8,8 @@ SC16IS752 driver for Arduino
 
 #include <Wire.h>
 
+#define AUTOXONXOFF
+
 //Device 8 bit Address
 
 //A:VDD
@@ -109,7 +111,12 @@ void SC16IS752_SetLine(uint8_t channel, uint8_t data_length, uint8_t parity_sele
 
 void SC16IS752_FIFOEnable(uint8_t channel, uint8_t fifo_enable);
 
+#ifdef AUTOXONXOFF
+void SC16IS752_SetAutoHandshake(uint8_t channel, uint8_t AutoRTS, uint8_t AutoCTS, uint8_t AutoXonXoff = 0);
+void SC16IS752_CheckRxFlowControl(uint8_t channel);
+#else
 void SC16IS752_SetAutoHandshake(uint8_t channel, uint8_t AutoRTS, uint8_t AutoCTS);
+#endif
 
 void SC16IS752_FIFOSetTriggerLevel(uint8_t channel, uint8_t rx_fifo, uint8_t length);
 
