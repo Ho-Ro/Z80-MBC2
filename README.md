@@ -21,14 +21,14 @@ and organising the progress of our ongoing work.
 - Intel HEX file loader in IOS that can load to complete Z80 address range replaces the old iLoad.
 - Original BIOS source code in Z80 syntax (`*.MAC`) and using Z80 opcodes.
 - Two new physical serial devices `SIOA` and `SIOB`, connected to the `I2C` bus.
-- The SIOs provide 64 byte RX and TX buffer and (optional) automatic RTS/CTS handshake.
+- The SIOs provide 64 byte RX and TX buffer and (optional) automatic HW (RTS/CTS) and SW (XON/XOFF) handshake.
 - All original CP/M baud rates plus additional 14400, 28800, 38400, 57600 and 115200 Bd.
 - CP/M `MAKEFILE` allows the faster build with CP/M tools that translates only changed parts.
 - Linux `Makefile` allows the the cross-build using original CP/M tools under CP/M 2.2 emulator
 [tnylpo](https://gitlab.com/gbrein/tnylpo).
 - `IOS-Z80-MBC2-NG.ino` supports up to 512 Kbyte RAM (with HW modification) that is used
-as data and directory buffer.
-- Bootloader flashes the Z80-MBC2 USER LED during data upload.
+as data and directory buffer and as a 288 KB RAM disk (drive `M:`).
+- Bootloader flashes the Z80-MBC2 IOS LED during data upload.
 - IOS support for Z80 interrupt modes `IM0`, `IM1` and `IM2`.
 - `Makefile` allows the compiling of the `*.ino` under Linux via
 [arduino-cli](https://arduino.github.io/arduino-cli/latest/) tool.
@@ -54,18 +54,25 @@ Attach the module to the Z80-MBC2, directly connecting the 4 lines:
 No need for external pullup resistors. The SC16IS752 operates on 3.3 V,
 but all inputs tolerate the 5 V signals coming from the Z80-MBC2.
 
-The BIOS supports automatic HW handshake via RTS/CTS, therefore it is
-recommended to route the signals TxD, RxD, RTS, and CTS with correct
-RS232 level to the interface connector(s), e.g. using two
-[MAX3232 RS-232 line driver and receiver modules](DOC/RS232_bottom_mod.jpeg)
+The BIOS supports automatic HW handshake via RTS/CTS that stops the transfer
+when the 64 byte FIFO contains 48 character and reenables it when the FIFO
+is down to 8 character. Therefore it is recommended to route the signals
+TxD, RxD, RTS, and CTS with correct RS232 level to the interface connector(s),
+e.g. using two [MAX3232 RS-232 line driver and receiver modules](DOC/RS232_bottom_mod.jpeg)
 for both SIO channels.
-
 These level shifters are available as a cheap small module, even with a
 DB9 connector, search the typical sources for
 *"Converter RS232 - UART with connector DB9 - SP3232 3.3V/5V"*.
-
 I decided to use the DCE (female) connector for SIOA b/c this allows the direct
 connection of an USB-RS232 interface or a real PC serial I/O.
+
+Furthermore, an automatic XON/XOFF handshake is available for ASCII transmission
+over 3-wire connections without RTS/CTS pins. Since some (counterfeit) SC16IS752
+chips cause interference during the transmission of XOFF (0x13) when the RX-FIFO
+is filling up, I have disabled this automatic function and replaced it with a small
+IOS function.
+
+The CP/M tool `DEVMODE.COM` can select handshake mode `NONE`, `RTSCTS` or `XONXOFF`.
 
 ## HW modification for 512 KB RAM
 
@@ -279,12 +286,13 @@ and `VERBOSE.PAS` / `VERBOSE.COM` to support debugging of the IOS functions.
 ### Device configuration
 
 The tool `DEVMODE.COM` (located in [`cpm_tools`](cpm_tools)) can be used
-to set all possible baud rates 50 Bd .. 115200 Bd and disable (`NONE`)
-or enable HW handshake (`RTSCTS`) for a physical device `PD`
+to set all possible baud rates 50 Bd .. 115200 Bd and disable (`NONE`) or
+enable HW (`RTSCTS`) or SW (`XONXOFF`) handshake for a physical device `PD`
 or attach one or more physical device(s) `PD` to a logical device `LD`.
 
 ```
-DEVMODE v.0.6
+A>devmode /H
+DEVMODE v.0.7
 Usage: DEVMODE [ PD [BAUD] [HDSH] | LD [PD [PD] ... ] | /H[ELP] ]
 
   - Set the baud rate or handshake mode of a physical device
@@ -299,7 +307,7 @@ Usage: DEVMODE [ PD [BAUD] [HDSH] | LD [PD [PD] ... ] | /H[ELP] ]
 
   - Display or set logical to physical device assignment
     LD:   Logical Device Name, one of:
-          CONIN: CONOUT: AUXIN: AUXOUT: LSTOUT: CON: AUX: LST:
+          CONIN: CONOUT: AUXIN: AUXOUT: LSTOUT: CON: AUX: LST: 
     PD:   Physical Device Name, as above
 ```
 
@@ -308,15 +316,16 @@ Usage: DEVMODE [ PD [BAUD] [HDSH] | LD [PD [PD] ... ] | /H[ELP] ]
 ### Using the CP/M toolchain
 
 Building and installing is controlled by `MAKE.COM` and the `MAKEFILE`.
-Implement your modifications with your editor of choice, e.g. `WS.COM` or
-`TURBO.COM`; enter `MAKE` and the new system will be created.
+Implement your modifications with your editor of choice, e.g. `ZDE.COM`,
+`WS.COM` or `TURBO.COM`; enter `MAKE` and the new system will be created.
 `MAKE.COM` checks the dependencies defined in `MAKEFILE` and and creates the
 file `MAKE@@@.SUB` with all necessary commands to resolve these dependencies.
 It will only rebuild the modules with modified source code to speed up the
 build (this feature requires a working RTC).
 At the end of this analysis process the file `MAKE@@@.SUB` is automatically
 executed and deleted after completion.
-Test the result with `TESTCPMX` and install it as described above.
+Test the result with `CPMX128` (for the standard 128 KB system) or `CPMX512`
+(if your Z80-MBC2 has the 512 KB modification) and install it as described above.
 The disk image `DS2N13.DSK` contains all necessary tools needed for a build
 on any recent Z80-MBC2 system.
 In order to use the new `SIOA` and `SIOB` devices in the improved BIOS, it is
@@ -333,12 +342,17 @@ This tool is not a full-blown CP/M emulation, but it executes CP/M 2.2 `*.COM`
 files and accesses data from the Linux file system. You need the version from
 my [fork](https://github.com/Ho-Ro/tnylpo) if you want to handle also
 UPPER case file names. To build type `make` - the full build finishes within
-few seconds. Then I pull in the new `TESTCPMX.COM` via `XMODEM` or `KERMIT`
-from CP/M and can test it. When it's all ok then I transfer also the modified
-source files over to CP/M, rebuild everything there again and finally install
-the newly created `CPMX.SYS` on `A:`.
+few seconds. Then I pull in the new `CPMX128.COM` or `CPMX512.COM` via `XMODEM`
+or `KERMIT` from CP/M and can test it. When it's all ok then I transfer also the
+modified source files over to CP/M, rebuild everything there again and finally
+install the newly created `CPMX[128|512].SYS` as `A:CPMX.SYS`.
 The bios source code and the toolchain is in the directory [`bios_devel.linux`](bios_devel.linux).
 Some of my own CP/M tools and some old but improved ones are in [`cpm_tools`](cpm_tools).
+
+Also my modified [z80-mbc2-emu](https://github.com/Ho-Ro/z80-mbc2-emu) provides all
+Z80-MBC2 IOS functions that are required to build and run CP/M3 (as well as most
+other OSs) on my Linux machine. It works on the MBC2 disk images and allows a fast
+development and test cycle.
 
 ## Enjoy your newly built CP/M3
 
