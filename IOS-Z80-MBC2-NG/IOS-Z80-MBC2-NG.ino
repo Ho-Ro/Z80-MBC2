@@ -108,7 +108,10 @@ S220718-D090126   Ho-Ro: Refactor menu - tested with ATmega1284p @ 24 MHz
 2.0.260126        Ho-Ro: Add tinybasic to IOS flash ('T')
 2.0.260205        Ho-Ro: HEX loader in IOS replaces iLoad, add WozMon to IOS flash ('W')
 2.0.260206        Ho-Ro: Handle SD card errors on startup, open menu if SD boot requested
-2.0.261219        Ho-Ro: Fix IOS interrupt handling; terminate RTC read when ready
+2.0.261210        Ho-Ro: Fix IOS interrupt handling; terminate RTC read when ready
+2.0.261214        Ho-Ro: Fix IOS interrupt handling for Fuzix, RTC read can be interrupted.
+                         plt_rtc_read() reads only the six time bytes,
+                         plt_rtc_secs() reads only the seconds byte.
 --------------------------------------------------------------------------------- */
 // clang-format off
 
@@ -120,7 +123,7 @@ S220718-D090126   Ho-Ro: Refactor menu - tested with ATmega1284p @ 24 MHz
 #define HW_STRING "\r\n\nZ80-MBC2-NG - A040618 - ATmega1284p"
 #endif
 
-#define VERSION_STRING "2.0.261210"
+#define VERSION_STRING "2.0.261214"
 #define BUILD_STRING __DATE__ " " __TIME__
 
 // ------------------------------------------------------------------------------
@@ -2376,7 +2379,14 @@ void loop() {
         } // neither /WR nor /RD -> /IORQ & /M1
     } // if ( !digitalRead( WAIT_ ) )
 
-    if ( ioOpcode == OPC_NO_OP ) { // Z80 INT trigger only if outside opcode processing
+    // A DATETIME op left pending must not block the interrupts.  Fuzix
+    // leaves one behind: plt_rtc_secs() stores OPC_DATETIME and reads only
+    // the seconds byte, and plt_rtc_read() reads only the six time bytes.
+    // The pending opcode has no shared state an interrupt could disturb
+    // (the RTC snapshot is taken on the first byte and the byte counter is
+    // saved/restored with the IOS context), so treat it as idle here, as
+    // the emulator does.  WRITESECT/READSECT still block as before.
+    if ( ioOpcode == OPC_NO_OP || ioOpcode == OPC_DATETIME ) { // Z80 INT trigger only if outside opcode processing
         if ( Z80IntRx ) {
             // Set INT_ to ACTIVE if there are received chars from serial to read
             // and if the interrupt generation is enabled and a previous serial Rx was done by the Z80 CPU
