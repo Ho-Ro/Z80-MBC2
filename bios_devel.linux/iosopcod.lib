@@ -37,3 +37,6 @@ sioa$rx$stat	equ	0a2h		; SIOA get Rx status
 siob$rx$stat	equ	0a3h		; SIOB get Rx status
 sioa$tx$stat	equ	0a4h		; SIOA get Tx status
 siob$tx$stat	equ	0a5h		; SIOB get Tx status
+
+sioa$rx$blk	equ	0a6h
+siob$rx$blk	equ	0a7h

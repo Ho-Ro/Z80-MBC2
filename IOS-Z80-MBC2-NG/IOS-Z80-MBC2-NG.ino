@@ -112,6 +112,8 @@ S220718-D090126   Ho-Ro: Refactor menu - tested with ATmega1284p @ 24 MHz
 2.0.261214        Ho-Ro: Fix IOS interrupt handling for Fuzix, RTC read can be interrupted.
                          plt_rtc_read() reads only the six time bytes,
                          plt_rtc_secs() reads only the seconds byte.
+2.0.261216        Ho-Ro: 128-byte AVR RX ring buffer, I2C burst-read, OPC_SIOA/B_RXBLK
+
 --------------------------------------------------------------------------------- */
 // clang-format off
 
@@ -123,7 +125,7 @@ S220718-D090126   Ho-Ro: Refactor menu - tested with ATmega1284p @ 24 MHz
 #define HW_STRING "\r\n\nZ80-MBC2-NG - A040618 - ATmega1284p"
 #endif
 
-#define VERSION_STRING "2.0.261214"
+#define VERSION_STRING "2.0.261216"
 #define BUILD_STRING __DATE__ " " __TIME__
 
 // ------------------------------------------------------------------------------
@@ -1066,6 +1068,8 @@ void setup() {
 #define OPC_SIOB_RXSTAT 0xA3   //   1
 #define OPC_SIOA_TXSTAT 0xA4   //   1
 #define OPC_SIOB_TXSTAT 0xA5   //   1
+#define OPC_SIOA_RXBLK  0xA6   //   1-127 (stream buffered RX bytes via INIR)
+#define OPC_SIOB_RXBLK  0xA7   //   1-127 (stream buffered RX bytes via INIR)
 #define OPC_GET_VERBOSITY 0xFE //   1
 
 #define OPC_NO_OP 0xFF //   -
@@ -2292,6 +2296,24 @@ void loop() {
                         ioData = 0x1A; // ^Z (EOF)
                     break;
 
+                case OPC_SIOA_RXBLK:
+                case OPC_SIOB_RXBLK: {
+                    // SIO RX Block Read:
+                    // Streams buffered bytes sequentially (use with Z80 INIR after RXSTAT).
+                    // Restores I/O context automatically once the AVR RX ring buffer drains.
+                    uint8_t ch = ( ioOpcode == OPC_SIOA_RXBLK ) ? 0 : 1;
+                    if ( moduleSIO && SC16IS752_RxBuffered( ch ) > 0 ) {
+                        ioData = SC16IS752_ReadByte( ch );
+                        if ( SC16IS752_RxBuffered( ch ) == 0 ) {
+                            restoreIoContext();
+                        }
+                    } else {
+                        ioData = 0x1A; // ^Z (EOF) if empty or SIO absent
+                        restoreIoContext();
+                    }
+                    break;
+                }
+
                 case OPC_SIOA_RXSTAT:
                 case OPC_SIOB_RXSTAT:
                     // SIO Rx Status Read:
@@ -2327,7 +2349,7 @@ void loop() {
                     ioData = verbosity;
                     break;
                 } // switch ( ioOpcode )
-                if ( !ioRestored && ( ioOpcode != OPC_DATETIME ) && ( ioOpcode != OPC_READSECT ) ) {
+                if ( !ioRestored && ( ioOpcode != OPC_DATETIME ) && ( ioOpcode != OPC_READSECT ) && ( ioOpcode != OPC_SIOA_RXBLK ) && ( ioOpcode != OPC_SIOB_RXBLK ) ) {
                     restoreIoContext(); // All done for the single byte Opcodes
                 }
             } // EXECUTE READ Opcode

@@ -24,6 +24,48 @@ const char regWrNames[16][4] = {
 
 
 // ------------------------------------------------------------------------------
+// Software RX ring buffer in AVR SRAM (128 bytes per channel -> 0..127 usable,
+// matching RxLEVEL 0x7F in CP/M CHARIO.MAC)
+// ------------------------------------------------------------------------------
+
+#define SIO_RX_BUF_SIZE 128
+#define SIO_RX_BUF_MASK (SIO_RX_BUF_SIZE - 1)
+
+static uint8_t sioRxBuf[2][SIO_RX_BUF_SIZE];
+static uint8_t sioRxHead[2] = { 0, 0 };
+static uint8_t sioRxTail[2] = { 0, 0 };
+
+static inline uint8_t sioRxBufCount(uint8_t channel) {
+  return (uint8_t)(sioRxHead[channel] - sioRxTail[channel]) & SIO_RX_BUF_MASK;
+}
+
+static void SC16IS752_FillRxBuffer(uint8_t channel) {
+  uint8_t freeSpace = SIO_RX_BUF_MASK - sioRxBufCount(channel);
+  if (freeSpace == 0)
+    return;
+
+  uint8_t hwAvail = SC16IS752_ReadRegister(channel, SC16IS752_REG_RXLVL);
+  if (hwAvail == 0)
+    return;
+
+  uint8_t toRead = (hwAvail < freeSpace) ? hwAvail : freeSpace;
+
+  // Arduino Wire RX buffer is 32 bytes (BUFFER_LENGTH)
+  while (toRead > 0) {
+    uint8_t chunk = (toRead > 32) ? 32 : toRead;
+    Wire.beginTransmission(SC16IS752_ADDRESS);
+    Wire.write((SC16IS752_REG_RHR << 3) | (channel << 1));
+    Wire.endTransmission(false); // Repeated START
+    uint8_t got = Wire.requestFrom((uint8_t)SC16IS752_ADDRESS, chunk);
+    while (got-- && Wire.available()) {
+      sioRxBuf[channel][sioRxHead[channel]] = Wire.read();
+      sioRxHead[channel] = (sioRxHead[channel] + 1) & SIO_RX_BUF_MASK;
+    }
+    toRead -= chunk;
+  }
+}
+
+// ------------------------------------------------------------------------------
 
 // SC16IS752 I2C SIO routines
 
@@ -58,10 +100,17 @@ void SC16IS752_WriteByte(uint8_t channel, uint8_t val) {
 
 
 int SC16IS752_ReadByte(uint8_t channel) {
+  if (sioRxBufCount(channel) == 0) {
+    SC16IS752_FillRxBuffer(channel);
+  }
+  uint8_t val = 0xFF;
+  if (sioRxBufCount(channel) > 0) {
+    val = sioRxBuf[channel][sioRxTail[channel]];
+    sioRxTail[channel] = (sioRxTail[channel] + 1) & SIO_RX_BUF_MASK;
+  }
 #ifdef AUTOXONXOFF
   SC16IS752_CheckRxFlowControl(channel);
 #endif
-  uint8_t val = SC16IS752_ReadRegister(channel, SC16IS752_REG_RHR);
   if ( verbosity > 2 )
     Serial.printf( F( "???SIO%c: ReadByte 0x%02X %c\r\n" ),
                    'A' + channel, val, val >= 0x20 && val < 0x7F ? val : '.' );
@@ -77,10 +126,18 @@ uint8_t SC16IS752_TxSpaceAvailable(uint8_t channel) {
 }
 
 
+uint8_t SC16IS752_RxBuffered(uint8_t channel) {
+  return sioRxBufCount(channel);
+}
+
 uint8_t SC16IS752_RxDataAvailable(uint8_t channel) {
-  uint8_t avDat = SC16IS752_ReadRegister(channel, SC16IS752_REG_RXLVL);
+  uint8_t avDat = sioRxBufCount(channel);
+  if (avDat == 0) {
+    SC16IS752_FillRxBuffer(channel);
+    avDat = sioRxBufCount(channel);
+  }
   if ( verbosity > 3 )
-    Serial.printf( F("????SIO%c: Rx FIFO Level: %d\r\n"), 'A' + channel, avDat );
+    Serial.printf( F("????SIO%c: Rx Buffer Level: %d\r\n"), 'A' + channel, avDat );
   return avDat;
 }
 
@@ -187,11 +244,13 @@ static uint8_t rxXoffSent[2]  = { 0, 0 };
 void SC16IS752_CheckRxFlowControl(uint8_t channel) {
   if ( !softXonXoff[channel] )
     return;
-  uint8_t rxlvl = SC16IS752_ReadRegister(channel, SC16IS752_REG_RXLVL);
-  if ( !rxXoffSent[channel] && rxlvl >= 48 ) {
+  if ( !rxXoffSent[channel] )
+    SC16IS752_FillRxBuffer(channel);
+  uint8_t buflvl = sioRxBufCount(channel);
+  if ( !rxXoffSent[channel] && buflvl >= 96 ) {
     SC16IS752_WriteRegister(channel, SC16IS752_REG_THR, 0x13); // send ^S (XOFF)
     rxXoffSent[channel] = 1;
-  } else if ( rxXoffSent[channel] && rxlvl <= 8 ) {
+  } else if ( rxXoffSent[channel] && buflvl <= 16 ) {
     SC16IS752_WriteRegister(channel, SC16IS752_REG_THR, 0x11); // send ^Q (XON)
     rxXoffSent[channel] = 0;
   }
@@ -291,10 +350,13 @@ void SC16IS752_ResetDevice() {
 void SC16IS752_FIFOReset(uint8_t channel, uint8_t rx_fifo) {
   uint8_t temp_fcr;
   temp_fcr = SC16IS752_ReadRegister(channel, SC16IS752_REG_FCR);
-  if (rx_fifo)
+  if (rx_fifo) {
     temp_fcr |= 0x02;
-  else
+    sioRxHead[channel] = 0;
+    sioRxTail[channel] = 0;
+  } else {
     temp_fcr |= 0x04;
+  }
   SC16IS752_WriteRegister(channel, SC16IS752_REG_FCR,temp_fcr);
   return;
 }

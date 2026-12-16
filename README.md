@@ -74,6 +74,40 @@ IOS function.
 
 The CP/M tool `DEVMODE.COM` can select handshake mode `NONE`, `RTSCTS` or `XONXOFF`.
 
+Optimised SIO buffer handling increased the RX throughput, sending 16 KB from Linux and
+consuming the received bytes using BDOS and BIOS calls, this shows the max. performance
+of standard CP/M programs using BDOS and optimised programs like `KERMIT`, that use BIOS calls.
+
+Previous single byte read from BIOS using BDOS calls
+
+    Sent 16385 bytes in 13.5986 s (1204.9 B/s, ~12049 bps)
+
+Previous single byte read from BIOS using BIOS calls
+
+    Sent 16385 bytes in 11.1745 s (1466.3 B/s, ~14663 bps)
+
+Adding a 128 byte ring buffer on `IOS` and using multi byte burst read from BIOS module
+`chario.mac` speeds up the transfer, yielding increased performance for e. g. `KERMIT`.
+
+New multi byte burst read using BDOS
+
+    Sent 16385 bytes in 2.7480 s (5962.6 B/s, ~59626 bps)
+
+New multi byte burst read using BIOS
+
+    Sent 16385 bytes in 2.2219 s (7374.5 B/s, ~73745 bps)
+
+Also XON/XOFF transfer speed (text only) is increased significantly
+
+New multi byte burst read using BDOS
+
+    Sent 16385 bytes in 3.4916 s (4692.7 B/s, ~46927 bps)
+
+New multi byte burst read using BIOS
+
+    Sent 16385 bytes in 2.9693 s (5518.1 B/s, ~55181 bps)
+
+
 ## HW modification for 512 KB RAM
 
 With a minor [HW modification](HW-DOC/A040618-SCH_256_512_2.pdf) the Z80-MBC2 can use a RAM IC 

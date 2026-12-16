@@ -122,6 +122,8 @@ void SC16IS752_FIFOSetTriggerLevel(uint8_t channel, uint8_t rx_fifo, uint8_t len
 
 uint8_t SC16IS752_RxDataAvailable(uint8_t channel);
 
+uint8_t SC16IS752_RxBuffered(uint8_t channel);
+
 uint8_t SC16IS752_TxSpaceAvailable(uint8_t channel);
 
 void SC16IS752_FIFOReset(uint8_t channel, uint8_t rx_fifo=1);

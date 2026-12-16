@@ -21,7 +21,8 @@
 ; S210918-R170319   Added the selection of the mode of CIST0: (7 or 8 bit mode, for XMODEM)
 ; S210918-R210923   Added support for the SPP Adapter board (parallel printer) as Device 1
 ; S210918-D150225   Ho-Ro: support for I2C SIOA and SIOB devices as Device 2/3
-; 2.0.260110        Ho-Ro: new versioning, set banked true,
+; 2.0.260110        Ho-Ro: new versioning, set banked true
+; 2.0.261216        Ho-Ro: add 64-byte SIOA/B RX burst buffers with bank-switch bypass
 ;
 ;******************************************************************************
 
@@ -33,7 +34,7 @@ eof	equ	1ah
 
 	dseg
 ?chario$ver:
-	defb	'CHARIO   2.0.260111',cr,lf,0
+	defb	'CHARIO   2.0.261216',cr,lf,0
 
 	public	?chario$ver
 
@@ -82,6 +83,13 @@ banked	equ	true		; <------ BANKED/NON-BANKED SWITCH
 
 
 spprdy	equ	11001001b	; SPP status printer ready pattern (11001001) 0c9h
+    ifndef	sioa$rx$blk
+sioa$rx$blk	equ	0a6h
+    endif
+    ifndef	siob$rx$blk
+siob$rx$blk	equ	0a7h
+    endif
+SIOBUF$SIZE	equ	64
 
 
 				; WILL START OFF IN COMMON MEMORY FOR BANKED OR NON-BANKED SYSTEMS:
@@ -95,32 +103,63 @@ spprdy	equ	11001001b	; SPP status printer ready pattern (11001001) 0c9h
 				;  WE ARE RUNNING A BANKED SYSTEM VERSUS A NON-BANKED SYSTEM:
 
 				; ;;;; ?CINIT
-				; ENTER HERE FOR BANKED SYSTEMS FOR DEVICE INITIALIZATIONS:
-?cinit:
-	ld	hl,bcinit	; POINT TO BANKED ROUTINE ADDRESS
-	jr	bankio		; GO TO DISPATCHER
+?cinit:	ld	hl,bcinit
+	jr	bankio
 
 				; ;;;; ?CI
-				; ENTER HERE FOR BANKED SYSTEM DEVICE INPUT:
-?ci:	ld	hl,bci		; POINT TO BANKED ROUTINE ADDRESS
-	jr	bankio		; GO TO DISPATCHER
-
-				; ;;;; ?CO
-				; ENTER HERE FOR BANKED SYSTEM DEVICE OUTPUT:
-?co:	ld	hl,bco		; POINT TO BANKED ROUTINE ADDRESS
-	jr	bankio		; GO TO DISPATCHER
-
-				; ;;;; ?CIST
-				; ENTER HERE FOR BANKED SYSTEM DEVICE INPUT STATUS:
-?cist:	ld	hl,bcist	; POINT TO BANKED ROUTINE ADDRESS
-	jr	bankio		; GO TO DISPATCHER
-
-				; ;;;; ?COST
-				; ENTER HERE FOR BANKED SYSTEM DEVICE OUTPUT STATUS:
-?cost:	ld	hl,bcost	; POINT TO BANKED ROUTINE ADDRESS
-
-
-				; ;;;; BANKIO
+?ci:	ld	a,b
+	cp	2
+	jr	z,fast$ci2
+	cp	3
+	jr	z,fast$ci3
+?ci$bnk:	ld	hl,bci
+	jr	bankio
+fast$ci2:
+	ld	a,(sioa$cnt)
+	or	a
+	jr	z,?ci$bnk
+	dec	a
+	ld	(sioa$cnt),a
+	ld	hl,(sioa$ptr)
+	ld	a,(hl)
+	inc	hl
+	ld	(sioa$ptr),hl
+	ret
+fast$ci3:
+	ld	a,(siob$cnt)
+	or	a
+	jr	z,?ci$bnk
+	dec	a
+	ld	(siob$cnt),a
+	ld	hl,(siob$ptr)
+	ld	a,(hl)
+	inc	hl
+	ld	(siob$ptr),hl
+	ret
+?co:	ld	hl,bco
+	jr	bankio
+?cist:	ld	a,b
+	cp	2
+	jr	z,fast$cist2
+	cp	3
+	jr	z,fast$cist3
+?cist$bnk:
+	ld	hl,bcist
+	jr	bankio
+fast$cist2:
+	ld	a,(sioa$cnt)
+	or	a
+	jr	z,?cist$bnk
+	ld	a,0ffh
+	ret
+fast$cist3:
+	ld	a,(siob$cnt)
+	or	a
+	jr	z,?cist$bnk
+	ld	a,0ffh
+	ret
+?cost:	ld	hl,bcost
+; ;;;; BANKIO
 				; ROUTINE DISPATCHES TO BANKED PORTION OF CHARACTER I/O ROUTINES:
 bankio:
 	ld	(spsave),sp	; SAVE CURRENT STACK POINTER
@@ -570,56 +609,62 @@ TxLEVEL	equ	07fh		; Tx FIFO level mask
 ;<<<<<<<<<<<<<< SIOA / DEVICE 2 INIT/INPUT/OUTPUT ROUTINE (Z80-MBC2) >>>>>>>>>>>>>>>>>
 ;
 
-cinit2:				; DEVICE 2 INITIALIZATION (Z80-MBC2)
-				; input ctbl2$md and ctbl2$bd
-				; bd 4..0: baud index
-				; md 7..6: 00 - no change
-				;          10 - enable RTS/CTS
-				;          01 - enable XON/XOFF (NYI)
-				;          11 - reserved, no change
+cinit2:
 	xor	a
-	ld	(sioa$rfa),a	; no rx fifo data (yet)
-	ld	(sioa$tfs),a	; no space (yet)
-	ld 	a,sioa$ctrl	; select sioa ctrl reg
-	out	(sto$opcd),a	; transfer to IOS
-	ld	a,(ctbl2$md)	; mode request
-	and	0C0h		; mask handshake bits
+	ld	(sioa$cnt),a
+	ld	(sioa$tfs),a
+	ld	a,sioa$ctrl
+	out	(sto$opcd),a
+	ld	a,(ctbl2$md)
+	and	0C0h
 	ld	b,a
-	ld	a,(ctbl2$bd)	; baud rate request
-	and	01Fh		; mask baud rate bits
-	or	b		; combine into one byte
-	out	(exc$wr$opcd),a	; send request to IOS
-	ret			; done
-
-
-cist2:				; DEVICE 2 INPUT STATUS (Z80-MBC2)
-	ld	a,(sioa$rfa)	; Rx FIFO data counter
-	or	a		; data available?
-	jr	nz,cist2a	; yes, no need for slow status check
-				; no, request SIOA Rx level from IOS
-	ld	a,sioa$rx$stat	; "SIOA Rx status" cmd
-	out	(sto$opcd),a	; transfer to IOS
-	in	a,(exc$rd$opcd)	; read FIFO level
-	and	RxLEVEL		; mask level bits
-	ret	z		; no data, ret A=0
-				;
-	ld	(sioa$rfa),a	; update FIFO counter
-cist2a:	ld	a,0ffh		; signal ready
-	ret			; done
-
-
-ci2:				; DEVICE 2 INPUT (Z80-MBC2)
-	ld	a,(sioa$rfa)	; available FIFO data
+	ld	a,(ctbl2$bd)
+	and	01Fh
+	or	b
+	out	(exc$wr$opcd),a
+	ret
+fill$sioa:
+	ld	a,sioa$rx$stat
+	out	(sto$opcd),a
+	in	a,(exc$rd$opcd)
+	and	RxLEVEL
+	ret	z
+	cp	SIOBUF$SIZE+1
+	jr	c,fsioa$1
+	ld	a,SIOBUF$SIZE
+fsioa$1:
+	ld	(sioa$cnt),a
+	ld	b,a
+	ld	hl,sioa$buf
+	ld	(sioa$ptr),hl
+	ld	c,exc$rd$opcd
+	ld	a,sioa$rx$blk
+	out	(sto$opcd),a
+	inir
+	or	0ffh
+	ret
+cist2:
+	ld	a,(sioa$cnt)
 	or	a
-	jr	z,ci2a		; already zero, do not decrement
-	dec	a		; get one more slot data
-	ld	(sioa$rfa),a
-ci2a:	ld	a,sioa$rxd	; "RX from SIO" cmd
-	out	(sto$opcd),a	; transfer to IOS
-	in	a,(exc$rd$opcd)	; read data from sioa
-	ret			; done
-
-
+	jr	nz,cist2a
+	call	fill$sioa
+	ret	z
+cist2a:	ld	a,0ffh
+	ret
+ci2:
+	ld	a,(sioa$cnt)
+	or	a
+	jr	nz,ci2$pop
+	call	fill$sioa
+	jr	z,ci2
+ci2$pop:
+	dec	a
+	ld	(sioa$cnt),a
+	ld	hl,(sioa$ptr)
+	ld	a,(hl)
+	inc	hl
+	ld	(sioa$ptr),hl
+	ret
 cost2:				; DEVICE 2 OUTPUT STATUS (Z80-MBC2)
 	ld	a,(sioa$tfs)	; Tx FIFO space counter
 	or	a		; space available?
@@ -650,62 +695,66 @@ co2a:	ld	a,sioa$txd	; "TX to SIO" cmd
 
 sioa$tfs:			; Tx FIFO space
 	db	0
-sioa$rfa:			; Rx FIFO data available
-	db	0
 ;
 ;<<<<<<<<<<<<<< SIOB / DEVICE 3 INIT/INPUT/OUTPUT ROUTINE (Z80-MBC2) >>>>>>>>>>>>>>>>>
 ;
 
-cinit3:				; DEVICE 3 INITIALIZATION (Z80-MBC2)
-				; input ctbl3$md and ctbl3$bd
-				; bd 4..0: baud index
-				; md 7..6: 00 - no handshake
-				;          10 - enable RTS/CTS
-				;          01 - enable XON/XOFF (NYI)
-				;          11 - reserved, no change
+cinit3:
 	xor	a
-	ld	(siob$rfa),a	; no rx fifo data (yet)
-	ld	(siob$tfs),a	; no space (yet)
-	ld 	a,siob$ctrl	; select sioa ctrl reg
-	out	(sto$opcd),a	; transfer to IOS
-	ld	a,(ctbl3$md)	; mode request
-	and	0C0h		; mask handshake bits
+	ld	(siob$cnt),a
+	ld	(siob$tfs),a
+	ld	a,siob$ctrl
+	out	(sto$opcd),a
+	ld	a,(ctbl3$md)
+	and	0C0h
 	ld	b,a
-	ld	a,(ctbl3$bd)	; baud rate request
-	and	01Fh		; mask baud rate bits
-	or	b		; combine into one byte
-	out	(exc$wr$opcd),a	; send request to IOS
-	ret			; done
-
-
-cist3:				; DEVICE 3 INPUT STATUS (Z80-MBC2)
-	ld	a,(siob$rfa)	; Rx FIFO data counter
-	or	a		; data available?
-	jr	nz,cist3a	; yes, no need for slow status check
-				; no, request SIOB Rx level from IOS
-	ld	a,siob$rx$stat	; "SIOB Rx status" cmd
-	out	(sto$opcd),a	; transfer to IOS
-	in	a,(exc$rd$opcd)	; read FIFO level
-	and	RxLEVEL		; mask level bits
-	ret	z		; no data, ret A=0
-				;
-	ld	(siob$rfa),a	; update FIFO counter
-cist3a:	ld	a,0ffh		; signal ready
-	ret			; done
-
-
-ci3:				; DEVICE 3 INPUT (Z80-MBC2)
-	ld	a,(siob$rfa)	; available FIFO data
+	ld	a,(ctbl3$bd)
+	and	01Fh
+	or	b
+	out	(exc$wr$opcd),a
+	ret
+fill$siob:
+	ld	a,siob$rx$stat
+	out	(sto$opcd),a
+	in	a,(exc$rd$opcd)
+	and	RxLEVEL
+	ret	z
+	cp	SIOBUF$SIZE+1
+	jr	c,fsiob$1
+	ld	a,SIOBUF$SIZE
+fsiob$1:
+	ld	(siob$cnt),a
+	ld	b,a
+	ld	hl,siob$buf
+	ld	(siob$ptr),hl
+	ld	c,exc$rd$opcd
+	ld	a,siob$rx$blk
+	out	(sto$opcd),a
+	inir
+	or	0ffh
+	ret
+cist3:
+	ld	a,(siob$cnt)
 	or	a
-	jr	z,ci3a		; already zero, do not decrement
-	dec	a		; get one more slot data
-	ld	(siob$rfa),a
-ci3a:	ld	a,siob$rxd	; "RX from SIO" cmd
-	out	(sto$opcd),a	; transfer to IOS
-	in	a,(exc$rd$opcd)	; read data from siob
-	ret			; done
-
-
+	jr	nz,cist3a
+	call	fill$siob
+	ret	z
+cist3a:	ld	a,0ffh
+	ret
+ci3:
+	ld	a,(siob$cnt)
+	or	a
+	jr	nz,ci3$pop
+	call	fill$siob
+	jr	z,ci3
+ci3$pop:
+	dec	a
+	ld	(siob$cnt),a
+	ld	hl,(siob$ptr)
+	ld	a,(hl)
+	inc	hl
+	ld	(siob$ptr),hl
+	ret
 cost3:				; DEVICE 2 OUTPUT STATUS (Z80-MBC2)
 	ld	a,(siob$tfs)	; Tx FIFO space counter
 	or	a		; space available?
@@ -735,8 +784,6 @@ co3a:	ld	a,siob$txd	; "TX to SIO" cmd
 	ret			; done
 
 siob$tfs:			; Tx FIFO space
-	db	0
-siob$rfa:			; Rx FIFO data available
 	db	0
 
 ;
@@ -800,7 +847,12 @@ iosp	equ	$
 spsave:	defs	2
 
     endif
+sioa$cnt:	db	0
+sioa$ptr:	dw	sioa$buf
+sioa$buf:	defs	SIOBUF$SIZE
+siob$cnt:	db	0
+siob$ptr:	dw	siob$buf
+siob$buf:	defs	SIOBUF$SIZE
+
 
 	end
-
-      
